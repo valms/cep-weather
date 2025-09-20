@@ -1,5 +1,6 @@
 name: develop.yml
 
+
 on:
     push:
         branches:
@@ -8,6 +9,7 @@ on:
 permissions:
     contents: read
     pull-requests: write
+    issues: write
 
 jobs:
     create-pr:
@@ -21,20 +23,35 @@ jobs:
             -   name: Ensure develop exists locally
                 run: git fetch origin develop:develop || true
 
+            -   name: Ensure label exists
+                env:
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    gh label create "type:feature" \
+                      --color "0E8A16" \
+                      --description "Feature work" \
+                      --force \
+                      || echo "Label ok"
+
             -   name: Create PR (feature/* -> develop) if diff exists
                 env:
                     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                     HEAD: ${{ github.ref_name }}
                 run: |
-                    # Só cria PR se houver diferença
                     if [ "$(git rev-list --right-only --count develop...$HEAD)" -gt 0 ]; then
+                      # Já existe PR aberto?
+                      if gh pr list --head "$HEAD" --base develop --state open --json number --jq 'length>0'; then
+                        echo "Já existe PR aberto de $HEAD -> develop. Nada a fazer."
+                        exit 0
+                      fi
+
                       gh pr create \
                         --base develop \
                         --head "$HEAD" \
                         --title "feat: $HEAD → develop" \
                         --body "PR automático a partir de \`$HEAD\` para \`develop\`." \
-                        --assignee "${{ github.actor }}" \
-                        --label "type:feature" || echo "PR já existe? Tudo bem."
+                        --assignee "valms" \
+                        --label "type:feature"
                     else
                       echo "Sem diffs entre $HEAD e develop. PR não será criado."
                     fi
