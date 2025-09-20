@@ -96,7 +96,7 @@ jobs:
     ci:
         name: Testes & Cobertura
         needs: pr
-        if: ${{ needs.pr.outputs.has_diff == 'true' }}   # só roda quando há PR/diff
+        if: ${{ needs.pr.outputs.has_diff == 'true' }}
         runs-on: ubuntu-latest
 
         steps:
