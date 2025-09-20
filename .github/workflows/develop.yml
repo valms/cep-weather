@@ -1,6 +1,5 @@
 name: develop.yml
 
-
 on:
     push:
         branches:
@@ -20,30 +19,25 @@ jobs:
                     fetch-depth: 0
                     ref: ${{ github.ref }}
 
-            -   name: Ensure develop exists locally
-                run: git fetch origin develop:develop || true
-
-            -   name: Ensure label exists
-                env:
-                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                run: |
-                    gh label create "type:feature" \
-                      --color "0E8A16" \
-                      --description "Feature work" \
-                      --force \
-                      || echo "Label ok"
-
             -   name: Create PR (feature/* -> develop) if diff exists
                 env:
                     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                     HEAD: ${{ github.ref_name }}
                 run: |
-                    if [ "$(git rev-list --right-only --count develop...$HEAD)" -gt 0 ]; then
-                      # Já existe PR aberto?
-                      if gh pr list --head "$HEAD" --base develop --state open --json number --jq 'length>0'; then
+                    set -euo pipefail
+
+                    if [ "$(git rev-list --right-only --count develop..."$HEAD")" -gt 0 ]; then
+                      # Já existe PR aberto HEAD->develop?
+                      EXIST=$(gh pr list --head "$HEAD" --base develop --state open --json number --jq 'length')
+                      if [ "$EXIST" -gt 0 ]; then
                         echo "Já existe PR aberto de $HEAD -> develop. Nada a fazer."
                         exit 0
                       fi
+
+                      gh label create "type:feature" \
+                        --color "0E8A16" \
+                        --description "Feature work" \
+                        --force || true
 
                       gh pr create \
                         --base develop \
@@ -52,6 +46,8 @@ jobs:
                         --body "PR automático a partir de \`$HEAD\` para \`develop\`." \
                         --assignee "valms" \
                         --label "type:feature"
+
+                      echo "PR criado com sucesso."
                     else
                       echo "Sem diffs entre $HEAD e develop. PR não será criado."
                     fi
