@@ -96,7 +96,7 @@ jobs:
     ci:
         name: Testes & Cobertura
         needs: pr
-        if: ${{ needs.pr.outputs.has_diff == 'true' }}   # só roda quando há PR/diff
+        if: ${{ needs.pr.outputs.has_diff == 'true' }}
         runs-on: ubuntu-latest
 
         steps:
@@ -147,15 +147,14 @@ jobs:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-                        const { context, github } = require('@actions/github');
 
-                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim(); // "72.3%"
+                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
                         const pct = Number(pctStr.replace('%',''));
 
                         let emoji='🟢', rotulo='verde';
                         if (pct < 70 && pct > 0) { emoji='🟡'; rotulo='amarela'; }
                         if (pct === 0)          { emoji='⚪'; rotulo='cinza'; }
-                        if (pct < 0)            { emoji='🔴'; rotulo='vermelha'; }
+                        // pct < 0 nunca deveria acontecer; seu step já falha antes
 
                         const body = [
                           '<!-- coverage-report -->',
@@ -166,15 +165,34 @@ jobs:
                           '- Regra: merge permitido apenas se **cobertura ≥ 70%** (job falha abaixo disso).'
                         ].join('\n');
 
-                        const owner = context.repo.owner;
-                        const repo = context.repo.repo;
+                        const { owner, repo } = context.repo;
                         const issue_number = Number('${{ needs.pr.outputs.pr_number }}');
 
-                        const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
+                        const comments = await github.paginate(
+                          github.rest.issues.listComments,
+                          { owner, repo, issue_number, per_page: 100 }
+                        );
                         const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
+
                         if (mine) {
                           await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
                         } else {
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
-                        }
 
+                        }
+            -   name: Validar cobertura ≥ 70%
+                run: |
+                    PCT_STR=$(cat .artifacts/coverage_pct.txt)
+                    PCT=${PCT_STR%\%}
+
+                    # Falha se negativo (sanidade)
+                    if [[ "$PCT" == -* ]]; then
+                      echo "::error title=Cobertura negativa detectada::${PCT_STR}"
+                      exit 1
+                    fi
+
+                    # Falha se < 70.0
+                    if ! awk -v p="$PCT" 'BEGIN{ exit (p+0 >= 70 ? 0 : 1) }'; then
+                      echo "::error title=Cobertura insuficiente::${PCT_STR} < 70%"
+                      exit 1
+                    fi
