@@ -1,53 +1,95 @@
-name: develop.yml
+# .github/workflows/auto-pr.yml
+name: Auto PR para develop
 
 on:
     push:
         branches:
             - 'feature/**'
 
+concurrency:
+    group: pr-${{ github.ref_name }}
+    cancel-in-progress: true
+
 permissions:
     contents: read
     pull-requests: write
     issues: write
 
+env:
+    BASE: develop
+    HEAD: ${{ github.ref_name }}
+    PR_LABEL: type:feature
+    PR_LABEL_COLOR: 0E8A16
+    PR_LABEL_DESC: Feature
+
 jobs:
-    create-pr:
+    abrir-pr:
+        name: Abrir PR automático
         runs-on: ubuntu-latest
         steps:
-            -   uses: actions/checkout@v5
+            -   name: Checkout
+                uses: actions/checkout@v5
                 with:
                     fetch-depth: 0
                     ref: ${{ github.ref }}
 
-            -   name: Create PR (feature/* -> develop) if diff exists
-                env:
-                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                    HEAD: ${{ github.ref_name }}
+            -   name: Atualizar referências remotas
+                run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
+
+            -   name: Verificar diferenças com develop
+                id: diff
                 run: |
                     set -euo pipefail
+                    count=$(git rev-list --right-only --count origin/${BASE}...${HEAD})
+                    echo "count=${count}" >> "$GITHUB_OUTPUT"
+                    echo "Commits à frente de origin/${BASE}: ${count}"
 
-                    if [ "$(git rev-list --right-only --count develop..."$HEAD")" -gt 0 ]; then
-                      # Já existe PR aberto HEAD->develop?
-                      EXIST=$(gh pr list --head "$HEAD" --base develop --state open --json number --jq 'length')
-                      if [ "$EXIST" -gt 0 ]; then
-                        echo "Já existe PR aberto de $HEAD -> develop. Nada a fazer."
-                        exit 0
-                      fi
+            -   name: Ver se já tem PR aberto
+                id: pr
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    exists=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq 'length')
+                    echo "exists=${exists}" >> "$GITHUB_OUTPUT"
+                    echo "PR aberto? ${exists}"
 
-                      gh label create "type:feature" \
-                        --color "0E8A16" \
-                        --description "Feature work" \
-                        --force || true
+            -   name: Criar label e atribuir label
+                if: ${{ steps.diff.outputs.count != '0' && steps.pr.outputs.exists == '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    atual=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
+                    if [ "${atual}" != "${PR_LABEL}" ]; then
+                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
+                    fi
 
-                      gh pr create \
-                        --base develop \
-                        --head "$HEAD" \
-                        --title "feat: $HEAD → develop" \
-                        --body "PR automático a partir de \`$HEAD\` para \`develop\`." \
-                        --assignee "valms" \
-                        --label "type:feature"
+            -   name: Abrir PR
+                if: ${{ steps.diff.outputs.count != '0' && steps.pr.outputs.exists == '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    title="feat: ${HEAD} → ${BASE}"
+                    body="PR automático de \`${HEAD}\` para \`${BASE}\`."
+                    if ! gh pr create \
+                          --base "${BASE}" \
+                          --head "${HEAD}" \
+                          --title "${title}" \
+                          --body "${body}" \
+                          --assignee "valms" \
+                          --label "${PR_LABEL}"; then
+                      echo "::error title=Não foi possível abrir o PR::Verifique se Actions pode criar PRs (Settings → Actions → Workflow permissions)."
+                      exit 1
+                    fi
 
-                      echo "PR criado com sucesso."
+            -   name: Nada a fazer
+                if: ${{ steps.diff.outputs.count == '0' || steps.pr.outputs.exists == '1' }}
+                run: |
+                    if [ "${{ steps.diff.outputs.count }}" = "0" ]; then
+                      echo "Sem diferenças entre ${HEAD} e origin/${BASE}."
                     else
-                      echo "Sem diffs entre $HEAD e develop. PR não será criado."
+                      echo "Já existe PR de ${HEAD} → ${BASE}."
                     fi
