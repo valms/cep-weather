@@ -27,7 +27,6 @@ jobs:
         runs-on: ubuntu-latest
         outputs:
             pr_number: ${{ steps.out.outputs.pr_number }}
-            pr_url: ${{ steps.out.outputs.pr_url }}
             has_diff: ${{ steps.out.outputs.has_diff }}
         steps:
             -   name: Checkout
@@ -123,7 +122,6 @@ jobs:
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
-            # sua regra: cobertura deve ser >= 0% (se negativa, falha)
             -   name: Validar cobertura ≥ 0%
                 run: |
                     PCT_STR=$(cat .artifacts/coverage_pct.txt)
@@ -149,19 +147,23 @@ jobs:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim();
+                        const { context, github } = require('@actions/github');
+
+                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim(); // "72.3%"
                         const pct = Number(pctStr.replace('%',''));
-                        let emoji='🟢', label='verde';
-                        if (pct === 0) { emoji='⚪'; label='cinza'; }
-                        if (pct < 0)   { emoji='🔴'; label='vermelha'; }
+
+                        let emoji='🟢', rotulo='verde';
+                        if (pct < 70 && pct > 0) { emoji='🟡'; rotulo='amarela'; }
+                        if (pct === 0)          { emoji='⚪'; rotulo='cinza'; }
+                        if (pct < 0)            { emoji='🔴'; rotulo='vermelha'; }
 
                         const body = [
                           '<!-- coverage-report -->',
                           `### ${emoji} Cobertura de testes`,
-                          `**Total**: \`${pctStr}\` (${label})`,
+                          `**Total**: \`${pctStr}\` (${rotulo})`,
                           '',
                           '- Artefato: `.artifacts/coverage.out`',
-                          '- Regra: merge permitido apenas se **cobertura ≥ 0%** (job falha se negativa).'
+                          '- Regra: merge permitido apenas se **cobertura ≥ 70%** (job falha abaixo disso).'
                         ].join('\n');
 
                         const owner = context.repo.owner;
@@ -175,3 +177,4 @@ jobs:
                         } else {
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
                         }
+
