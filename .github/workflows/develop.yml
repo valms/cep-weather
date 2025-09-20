@@ -26,8 +26,12 @@ jobs:
                 run: |
                     set -euo pipefail
 
-                    if [ "$(git rev-list --right-only --count develop..."$HEAD")" -gt 0 ]; then
-                      # Já existe PR aberto HEAD->develop?
+                    git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
+
+                    COUNT=$(git rev-list --right-only --count origin/develop..."$HEAD" 2>/dev/null || echo 0)
+                    echo "Commits à frente de origin/develop: $COUNT"
+
+                    if [ "$COUNT" -gt 0 ]; then
                       EXIST=$(gh pr list --head "$HEAD" --base develop --state open --json number --jq 'length')
                       if [ "$EXIST" -gt 0 ]; then
                         echo "Já existe PR aberto de $HEAD -> develop. Nada a fazer."
@@ -49,5 +53,5 @@ jobs:
 
                       echo "PR criado com sucesso."
                     else
-                      echo "Sem diffs entre $HEAD e develop. PR não será criado."
+                      echo "Sem diffs entre $HEAD e origin/develop. PR não será criado."
                     fi
