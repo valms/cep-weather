@@ -9,10 +9,15 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"github.com/joho/godotenv"
 )
 
 func main() {
+	err := godotenv.Load()
+	if err != nil {
+	}
 	http.HandleFunc("/", handleRequest)
+
 	port := os.Getenv("PORT")
 
 	if port == "" {
