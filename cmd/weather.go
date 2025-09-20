@@ -28,14 +28,14 @@ func NewWeatherImpl(cep string) *WeatherImpl {
 }
 
 // isValidZipCode checks if the given zipCode is a valid 8-digit number.
-func (w *WeatherImpl) isValidZipCode(zipCode string) bool {
+func (w *WeatherImpl) IsValidZipCode(zipCode string) bool {
 	return regexp.MustCompile(`^\d{8}$`).MatchString(zipCode)
 }
 
 // fetchCityFromCEP retrieves the city name for a given CEP (Brazilian postal code).
 // It returns the city name, an error if any occurred, and an HTTP status code.
 func (w *WeatherImpl) fetchCityFromCEP(cep string) (string, error, int) {
-	if !w.isValidZipCode(cep) {
+	if !w.IsValidZipCode(cep) {
 		return "", errors.New("invalid zipcode"), http.StatusUnprocessableEntity
 	}
 
