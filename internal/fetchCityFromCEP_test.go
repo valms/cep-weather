@@ -1,16 +1,18 @@
-package main
+package internal
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
-	"encoding/json"
 )
 
 func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 	// CEP inválido (menos dígitos ou caracteres inválidos, por exemplo)
 	invalidCEP := "123"
 
-	city, err, status := fetchCityFromCEP(invalidCEP)
+	impl := NewWeatherImpl(invalidCEP)
+
+	city, err, status := impl.FetchCityFromCEP(invalidCEP)
 
 	if status != http.StatusUnprocessableEntity {
 		t.Errorf("esperava status %d, mas veio %d", http.StatusUnprocessableEntity, status)

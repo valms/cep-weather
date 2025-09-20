@@ -1,0 +1,40 @@
+name: develop.yml
+
+on:
+    push:
+        branches:
+            - 'feature/**'
+
+permissions:
+    contents: read
+    pull-requests: write
+
+jobs:
+    create-pr:
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@v5
+                with:
+                    fetch-depth: 0
+                    ref: ${{ github.ref }}
+
+            -   name: Ensure develop exists locally
+                run: git fetch origin develop:develop || true
+
+            -   name: Create PR (feature/* -> develop) if diff exists
+                env:
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    HEAD: ${{ github.ref_name }}
+                run: |
+                    # Só cria PR se houver diferença
+                    if [ "$(git rev-list --right-only --count develop...$HEAD)" -gt 0 ]; then
+                      gh pr create \
+                        --base develop \
+                        --head "$HEAD" \
+                        --title "feat: $HEAD → develop" \
+                        --body "PR automático a partir de \`$HEAD\` para \`develop\`." \
+                        --assignee "${{ github.actor }}" \
+                        --label "type:feature" || echo "PR já existe? Tudo bem."
+                    else
+                      echo "Sem diffs entre $HEAD e develop. PR não será criado."
+                    fi
