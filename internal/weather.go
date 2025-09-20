@@ -1,4 +1,4 @@
-package main
+package internal
 
 import (
 	"cep-weather/model"
@@ -12,9 +12,9 @@ import (
 )
 
 type Weather interface {
-	isValidZipCode(zipCode string) bool
-	fetchCityFromCEP(cep string) (string, error, int)
-	fetchWeather(city string) (float64, error, int)
+	IsValidZipCode(zipCode string) bool
+	FetchCityFromCEP(cep string) (string, error, int)
+	FetchWeather(city string) (float64, error, int)
 }
 
 type WeatherImpl struct {
@@ -27,15 +27,15 @@ func NewWeatherImpl(cep string) *WeatherImpl {
 	}
 }
 
-// isValidZipCode checks if the given zipCode is a valid 8-digit number.
-func (w *WeatherImpl) isValidZipCode(zipCode string) bool {
+// IsValidZipCode checks if the given zipCode is a valid 8-digit number.
+func (w *WeatherImpl) IsValidZipCode(zipCode string) bool {
 	return regexp.MustCompile(`^\d{8}$`).MatchString(zipCode)
 }
 
-// fetchCityFromCEP retrieves the city name for a given CEP (Brazilian postal code).
+// FetchCityFromCEP retrieves the city name for a given CEP (Brazilian postal code).
 // It returns the city name, an error if any occurred, and an HTTP status code.
-func (w *WeatherImpl) fetchCityFromCEP(cep string) (string, error, int) {
-	if !w.isValidZipCode(cep) {
+func (w *WeatherImpl) FetchCityFromCEP(cep string) (string, error, int) {
+	if !w.IsValidZipCode(cep) {
 		return "", errors.New("invalid zipcode"), http.StatusUnprocessableEntity
 	}
 
@@ -53,9 +53,9 @@ func (w *WeatherImpl) fetchCityFromCEP(cep string) (string, error, int) {
 	return apiResponse.City, nil, status
 }
 
-// fetchWeather retrieves the current temperature for a given city.
+// FetchWeather retrieves the current temperature for a given city.
 // It returns the temperature in Celsius, an error if any occurred, and an HTTP status code.
-func (w *WeatherImpl) fetchWeather(city string) (float64, error, int) {
+func (w *WeatherImpl) FetchWeather(city string) (float64, error, int) {
 	apiKey := os.Getenv("API_KEY")
 
 	if apiKey == "" {

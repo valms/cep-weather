@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cep-weather/internal"
 	"cep-weather/model"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ func main() {
 	if err != nil {
 		fmt.Printf(" error")
 	}
+
 	http.HandleFunc("/", handleRequest)
 
 	port := os.Getenv("PORT")
@@ -34,16 +36,16 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	cep := r.URL.Query().Get("cep")
 
-	impl := NewWeatherImpl(cep)
+	impl := internal.NewWeatherImpl(cep)
 
-	city, err, status := impl.fetchCityFromCEP(cep)
+	city, err, status := impl.FetchCityFromCEP(cep)
 
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
 	}
 
-	temperature, err, status := impl.fetchWeather(city)
+	temperature, err, status := impl.FetchWeather(city)
 
 	if err != nil {
 		http.Error(w, err.Error(), status)
