@@ -7,7 +7,7 @@ import (
 )
 
 // MakeHTTPRequest performs an HTTP request and unmarshals the response into the specified type T.
-// It returns the unmarshaled response, an error if any occurred, and an HTTP status code.
+// It returns the unmarshaled response, an error if any occurred, and an HTTP status code. update
 func MakeHTTPRequest[T any](uri string, method string) (T, error, int) {
 	var result T
 
