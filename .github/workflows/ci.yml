@@ -1,0 +1,198 @@
+name: feature → develop (PR + CI)
+
+on:
+    push:
+        branches:
+            - 'feature/**'
+
+concurrency:
+    group: pr-${{ github.ref_name }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+    pull-requests: write
+    issues: write
+
+env:
+    BASE: develop
+    HEAD: ${{ github.ref_name }}
+    PR_LABEL: type:feature
+    PR_LABEL_COLOR: 0E8A16
+    PR_LABEL_DESC: Feature
+
+jobs:
+    pr:
+        name: Abrir/atualizar PR
+        runs-on: ubuntu-latest
+        outputs:
+            pr_number: ${{ steps.out.outputs.pr_number }}
+            has_diff: ${{ steps.out.outputs.has_diff }}
+        steps:
+            -   name: Checkout
+                uses: actions/checkout@v5
+                with:
+                    fetch-depth: 0
+                    ref: ${{ github.ref }}
+
+            -   name: Atualizar refs
+                run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
+
+            -   name: Calcular diff HEAD vs origin/develop
+                id: diff
+                run: |
+                    set -euo pipefail
+                    count=$(git rev-list --right-only --count origin/${BASE}...${HEAD})
+                    echo "count=${count}" >> "$GITHUB_OUTPUT"
+                    echo "Commits à frente: ${count}"
+
+            -   name: Garantir label (se houver diff)
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
+                    if [ "${found}" != "${PR_LABEL}" ]; then
+                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
+                    fi
+
+            -   name: Abrir ou obter PR
+                id: pr
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    # tenta achar PR existente
+                    num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
+                    if [ -z "${num}" ]; then
+                      title="feat: ${HEAD} → ${BASE}"
+                      body="PR automático de \`${HEAD}\` para \`${BASE}\`."
+                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body "${body}" --assignee "valms" --label "${PR_LABEL}" || {
+                        echo "::error title=Falha ao criar PR::Verifique se Actions pode criar PRs (Settings → Actions → Workflow permissions)."
+                        exit 1
+                      }
+                      num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
+                    fi
+                    url=$(gh pr view "${num}" --json url --jq .url)
+                    echo "pr_number=${num}" >> "$GITHUB_OUTPUT"
+                    echo "pr_url=${url}"     >> "$GITHUB_OUTPUT"
+                    echo "PR: ${url}"
+
+            -   name: Exportar saídas
+                id: out
+                run: |
+                    if [ "${{ steps.diff.outputs.count }}" = "0" ]; then
+                      echo "has_diff=false" >> "$GITHUB_OUTPUT"
+                      echo "pr_number="     >> "$GITHUB_OUTPUT"
+                      echo "pr_url="        >> "$GITHUB_OUTPUT"
+                    else
+                      echo "has_diff=true"  >> "$GITHUB_OUTPUT"
+                      echo "pr_number=${{ steps.pr.outputs.pr_number }}" >> "$GITHUB_OUTPUT" || true
+                      echo "pr_url=${{ steps.pr.outputs.pr_url }}"       >> "$GITHUB_OUTPUT" || true
+                    fi
+
+    ci:
+        name: Testes & Cobertura
+        needs: pr
+        if: ${{ needs.pr.outputs.has_diff == 'true' }}
+        runs-on: ubuntu-latest
+
+        steps:
+            -   name: Checkout (mesmo commit do push)
+                uses: actions/checkout@v5
+
+            -   name: Setup Go
+                uses: actions/setup-go@v5
+                with:
+                    go-version: "1.22.x"
+                    cache: true
+
+            -   name: Baixar dependências
+                run: go mod download
+
+            -   name: Build
+                run: go build ./...
+
+            -   name: Testes com cobertura
+                run: |
+                    mkdir -p .artifacts
+                    go test ./... -race -covermode=atomic -coverprofile=.artifacts/coverage.out
+                    go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
+                    awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
+
+            -   name: Validar cobertura ≥ 0%
+                run: |
+                    PCT_STR=$(cat .artifacts/coverage_pct.txt)
+                    PCT=${PCT_STR%\%}
+                    if [[ "$PCT" == -* ]]; then
+                      echo "Cobertura negativa detectada: ${PCT_STR}"
+                      exit 1
+                    fi
+
+            -   name: Publicar artefatos
+                uses: actions/upload-artifact@v4
+                with:
+                    name: coverage
+                    path: |
+                        .artifacts/coverage.out
+                        .artifacts/coverage.txt
+                        .artifacts/coverage_pct.txt
+
+            -   name: Comentar cobertura na PR
+                uses: actions/github-script@v7
+                if: ${{ needs.pr.outputs.pr_number != '' }}
+                with:
+                    github-token: ${{ secrets.GITHUB_TOKEN }}
+                    script: |
+                        const fs = require('fs');
+
+                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
+                        const pct = Number(pctStr.replace('%',''));
+
+                        let emoji='🟢', rotulo='verde';
+                        if (pct < 70 && pct > 0) { emoji='🟡'; rotulo='amarela'; }
+                        if (pct === 0)          { emoji='⚪'; rotulo='cinza'; }
+                        // pct < 0 nunca deveria acontecer; seu step já falha antes
+
+                        const body = [
+                          '<!-- coverage-report -->',
+                          `### ${emoji} Cobertura de testes`,
+                          `**Total**: \`${pctStr}\` (${rotulo})`,
+                          '',
+                          '- Artefato: `.artifacts/coverage.out`',
+                          '- Regra: merge permitido apenas se **cobertura ≥ 70%** (job falha abaixo disso).'
+                        ].join('\n');
+
+                        const { owner, repo } = context.repo;
+                        const issue_number = Number('${{ needs.pr.outputs.pr_number }}');
+
+                        const comments = await github.paginate(
+                          github.rest.issues.listComments,
+                          { owner, repo, issue_number, per_page: 100 }
+                        );
+                        const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
+
+                        if (mine) {
+                          await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+                        } else {
+                          await github.rest.issues.createComment({ owner, repo, issue_number, body });
+
+                        }
+            -   name: Validar cobertura ≥ 70%
+                run: |
+                    PCT_STR=$(cat .artifacts/coverage_pct.txt)
+                    PCT=${PCT_STR%\%}
+
+                    # Falha se negativo (sanidade)
+                    if [[ "$PCT" == -* ]]; then
+                      echo "::error title=Cobertura negativa detectada::${PCT_STR}"
+                      exit 1
+                    fi
+
+                    # Falha se < 70.0
+                    if ! awk -v p="$PCT" 'BEGIN{ exit (p+0 >= 70 ? 0 : 1) }'; then
+                      echo "::error title=Cobertura insuficiente::${PCT_STR} < 70%"
+                      exit 1
+                    fi
