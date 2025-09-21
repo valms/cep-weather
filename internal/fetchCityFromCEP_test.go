@@ -1,4 +1,4 @@
-package main
+package internal
 
 import (
 	"encoding/json"
@@ -8,8 +8,6 @@ import (
 
 func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 
-	impl := &WeatherImpl{}
-
 	// CEPs inválidos para status 422
 	invalidCEP := []string{
 		"1234567",   // 7 digits
@@ -18,12 +16,12 @@ func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 		"1234abcd",  // mixed characters
 		"12345 678", // space included
 		"",          // empty string
-		"<>:{}[];",  // special characters		
+		"<>:{}[];",  // special characters
 	}
 
 	for _, cep := range invalidCEP {
-		city, err, status := impl.fetchCityFromCEP(cep)
-
+		impl := NewWeatherImpl(cep)
+		city, err, status := impl.FetchCityFromCEP(cep)
 		if status != http.StatusUnprocessableEntity {
 			t.Errorf("esperava status %d, mas veio %d", http.StatusUnprocessableEntity, status)
 		}
@@ -46,7 +44,8 @@ func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 	}
 
 	for _, cep := range invalidCEPNotFound {
-		city, err, status := impl.fetchCityFromCEP(cep)
+		impl := NewWeatherImpl(cep)
+		city, err, status := impl.FetchCityFromCEP(cep)
 
 		if status != http.StatusNotFound {
 			t.Errorf("esperava status %d, mas veio %d", http.StatusNotFound, status)
@@ -64,8 +63,6 @@ func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 
 func TestFetchCityFromCEP_ValidCEP(t *testing.T) {
 
-	impl := &WeatherImpl{}
-
 	//ceps válidos para status 200
 	validCEP := []string{
 		"63195000",
@@ -75,7 +72,8 @@ func TestFetchCityFromCEP_ValidCEP(t *testing.T) {
 	}
 
 	for _, cep := range validCEP {
-		city, err, status := impl.fetchCityFromCEP(cep)
+		impl := NewWeatherImpl(cep)
+		city, err, status := impl.FetchCityFromCEP(cep)
 
 		if status != http.StatusOK {
 			t.Errorf("esperava status %d, mas veio %d", http.StatusOK, status)
