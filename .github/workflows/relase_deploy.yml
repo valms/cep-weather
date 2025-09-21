@@ -1,4 +1,4 @@
-name: Release + Deploy
+name: Release e Deploy
 
 on:
     push:
@@ -24,7 +24,7 @@ env:
 
 jobs:
     release:
-        name: Criar tag e Release
+        name: Criar tag e publicar Release
         runs-on: ubuntu-latest
         timeout-minutes: 15
         outputs:
@@ -38,12 +38,12 @@ jobs:
                     fetch-depth: 0
                     token: ${{ secrets.GITHUB_TOKEN }}
 
-            -   name: Fetch tags
+            -   name: Buscar tags
                 run: |
                     git fetch --tags --force
                     git fetch --prune
 
-            -   name: Última tag
+            -   name: Descobrir última tag
                 id: last
                 run: |
                     set -euo pipefail
@@ -51,7 +51,7 @@ jobs:
                     echo "last_tag=${last_tag}" >> "$GITHUB_OUTPUT"
                     echo "::notice::Última tag encontrada: ${last_tag:-<nenhuma>}"
 
-            -   name: Descobrir bump
+            -   name: Detectar tipo de bump
                 id: bump
                 run: |
                     set -euo pipefail
@@ -102,7 +102,7 @@ jobs:
                     echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
                     echo "::notice::Próxima versão calculada: ${next}"
 
-            -   name: Gerar Changelog
+            -   name: Gerar changelog
                 id: changelog
                 run: |
                     set -euo pipefail
@@ -120,16 +120,16 @@ jobs:
                       echo
                       if [ -n "$range" ]; then
                         # Agrupa commits por tipo
-                        echo "### ⚠️ Breaking Changes"
+                        echo "### ⚠️ Alterações que quebram compatibilidade"
                         git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E 'BREAKING CHANGE|!:' || echo "_Nenhuma_"
                         echo
-                        echo "### ✨ Novas Features"
+                        echo "### ✨ Novas funcionalidades"
                         git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E '^feat(\(.+\))?:' || echo "_Nenhuma_"
                         echo
                         echo "### 🐛 Correções"
                         git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E '^fix(\(.+\))?:' || echo "_Nenhuma_"
                         echo
-                        echo "### 🔨 Outras Mudanças"
+                        echo "### 🔨 Outras mudanças"
                         git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -vE '^(feat|fix)(\(.+\))?:' || echo "_Nenhuma_"
                       else
                         echo "_Release inicial_"
@@ -160,12 +160,12 @@ jobs:
                     name: Release ${{ steps.next.outputs.next_tag }}
                     body_path: ${{ steps.changelog.outputs.changelog_path || steps.changelog.outputs.path }}
                     generate_release_notes: false
-                    draft: false  # Cria release como publicada
+                    draft: false
                     prerelease: false
                 env:
                     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-            -   name: Upload do Changelog
+            -   name: Publicar artefatos (changelog)
                 uses: actions/upload-artifact@v4
                 with:
                     name: release-artifacts
@@ -173,32 +173,33 @@ jobs:
                     retention-days: 30
 
     deploy:
-        name: Deploy Google Cloud
+        name: Deploy no Google Cloud
         runs-on: ubuntu-latest
         needs: release
         timeout-minutes: 20
         environment: production
 
         steps:
-            -   name: Checkout code
+            -   name: Checkout do código (tag da release)
                 uses: actions/checkout@v4
                 with:
                     fetch-depth: 0
                     fetch-tags: true
                     ref: refs/tags/${{ needs.release.outputs.next_tag }}
 
-            -   id: 'auth'
-                uses: 'google-github-actions/auth@v2'
+            -   id: auth
+                name: Autenticar no Google Cloud
+                uses: google-github-actions/auth@v2
                 with:
-                    credentials_json: '${{ secrets.GCP_SA_KEY }}'
+                    credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-            -   name: 'Set up Cloud SDK'
-                uses: 'google-github-actions/setup-gcloud@v2'
+            -   name: Instalar SDK do Google Cloud
+                uses: google-github-actions/setup-gcloud@v2
 
-            -   name: Authorize Docker push
+            -   name: Autorizar push do Docker
                 run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev
 
-            -   name: Check and Create Artifact Registry repository
+            -   name: Garantir repositório no Artifact Registry
                 run: |
                     if ! gcloud artifacts repositories describe ${{ env.SERVICE_NAME }} \
                         --location=${{ env.REGION }} \
@@ -208,15 +209,15 @@ jobs:
                         --location=${{ env.REGION }} \
                         --project=${{ env.PROJECT_ID }}
                     else
-                      echo "Repository ${{ env.SERVICE_NAME }} already exists."
+                      echo "Repositório ${{ env.SERVICE_NAME }} já existe."
                     fi
 
-            -   name: Build and Push Container
+            -   name: Build e push da imagem
                 run: |
                     docker build -t "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" .
                     docker push "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
 
-            -   name: Deploy to Cloud Run
+            -   name: Deploy no Cloud Run
                 id: deploy
                 uses: google-github-actions/deploy-cloudrun@v2
                 with:
@@ -227,8 +228,19 @@ jobs:
                         API_KEY=${{ env.API_KEY }}
                     flags: '--allow-unauthenticated'
 
-            -   name: Clean up old images
-                run: gcloud artifacts docker images delete ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.APP_NAME }} --quiet
+            -   name: Limpar imagens antigas (manter 5)
+                env:
+                    REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}
+                    SVC: ${{ env.SERVICE_NAME }}
+                run: |
+                    set -euo pipefail
+                    gcloud artifacts docker images list "${REPO_PATH}" \
+                      --format="get(IMAGE)" \
+                      --include-tags \
+                      --sort-by=~UPDATE_TIME | \
+                    awk -v svc="$SVC" -F ':' '$1 ~ "/"svc"$"' | \
+                    tail -n +6 | \
+                    xargs -r -I {} gcloud artifacts docker images delete "{}" --quiet --delete-tags
 
-            -   name: Show Output
+            -   name: Exibir URL do serviço
                 run: echo ${{ steps.deploy.outputs.url }}
