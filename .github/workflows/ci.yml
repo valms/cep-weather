@@ -1,21 +1,16 @@
-name: feature to develop (PR + CI)
+name: feature → develop (PR + CI)
 
 on:
     push:
-        branches:
-            - 'feature/**'
+        branches: [ 'feature/**' ]        # dispara para criar/atualizar PR
     pull_request:
-        branches:
-            - develop
+        branches: [ 'develop' ]           # dispara CI quando há PR para develop
+        types: [ opened, synchronize, reopened ]
 
 concurrency:
-    group: pr-${{ github.ref_name }}
+    # usa o nome da branch em push, e o número da PR em pull_request
+    group: pr-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}
     cancel-in-progress: true
-
-permissions:
-    contents: read
-    pull-requests: write
-    issues: write
 
 env:
     BASE: develop
@@ -23,14 +18,17 @@ env:
     PR_LABEL: type:feature
     PR_LABEL_COLOR: 0E8A16
     PR_LABEL_DESC: Feature
+    COVERAGE_MIN: '70'                # % mínima exigida
 
 jobs:
     pr:
         name: Abrir/atualizar PR
         if: github.event_name == 'push'
         runs-on: ubuntu-latest
-        outputs:
-            pr_number: ${{ steps.get.outputs.pr_number }}
+        permissions:
+            contents: read
+            pull-requests: write
+            issues: write
         steps:
             -   name: Checkout
                 uses: actions/checkout@v5
@@ -41,9 +39,21 @@ jobs:
             -   name: Atualizar refs
                 run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
 
+            -   name: Só cria PR se houver diferenças
+                id: diff
+                run: |
+                    set -euo pipefail
+                    count=$(git rev-list --right-only --count origin/${BASE}...${HEAD} 2>/dev/null || echo 0)
+                    echo "count=${count}" >> "$GITHUB_OUTPUT"
+                    if [ "$count" -eq 0 ]; then
+                      echo "Sem diferenças entre ${HEAD} e origin/${BASE}. Encerrando."
+                      exit 0
+                    fi
+                    echo "Há ${count} commit(s) à frente de origin/${BASE}."
+
             -   name: Garantir label
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                if: steps.diff.outputs.count != '0'
+                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
                 run: |
                     set -euo pipefail
                     found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
@@ -52,27 +62,43 @@ jobs:
                     fi
 
             -   name: Abrir (ou pegar) PR
-                id: get
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                if: steps.diff.outputs.count != '0'
+                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
                 run: |
                     set -euo pipefail
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
                     if [ -z "${num}" ]; then
-                      title="feat: ${HEAD} -> ${BASE}"
-                      body="PR automático de \`${HEAD}\` para \`${BASE}\`."
+                      title="feat: ${HEAD} → ${BASE}"
+                      body="PR automática de \`${HEAD}\` para \`${BASE}\`."
                       gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body "${body}" --assignee "valms" --label "${PR_LABEL}"
                       num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
+                      echo "PR criada: #${num}"
+                    else
+                      echo "PR já aberta: #${num}"
                     fi
-                    echo "pr_number=${num}" >> "$GITHUB_OUTPUT"
 
     ci:
         name: Testes & Cobertura
+        if: github.event_name == 'pull_request'
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            pull-requests: write
 
         steps:
-            -   name: Checkout
+            -   name: Checkout (HEAD da PR)
                 uses: actions/checkout@v5
+                with:
+                    fetch-depth: 1
+                    ref: ${{ github.event.pull_request.head.sha }}
+                    path: head
+
+            -   name: Checkout (BASE develop)
+                uses: actions/checkout@v5
+                with:
+                    fetch-depth: 1
+                    ref: ${{ github.event.pull_request.base.sha }}
+                    path: base
 
             -   name: Setup Go
                 uses: actions/setup-go@v5
@@ -80,59 +106,77 @@ jobs:
                     go-version: '1.22.x'
                     cache: true
 
-            -   name: Baixar dependências
+            -   name: Baixar deps (HEAD)
+                working-directory: head
                 run: go mod download
 
-            -   name: Build
+            -   name: Build (HEAD)
+                working-directory: head
                 run: go build ./...
 
-            -   name: Testes com cobertura
+            -   name: Testes com cobertura (HEAD)
+                working-directory: head
                 run: |
                     mkdir -p .artifacts
                     go test ./... -race -covermode=atomic -coverprofile=.artifacts/coverage.out
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
-            -   name: Falhar se cobertura < 70%
-                run: |
-                    PCT_STR=$(cat .artifacts/coverage_pct.txt)
-                    PCT=${PCT_STR%\%}
-                    echo "Cobertura total: $PCT_STR"
-                    if [[ "$PCT" == -* ]] || (( ${PCT%.*} < 70 )); then
-                      echo "::error title=Cobertura insuficiente::Requerido ≥ 70%, obtido ${PCT_STR}"
-                      exit 1
-                    fi
+            -   name: Baixar deps (BASE)
+                working-directory: base
+                run: go mod download
 
-            -   name: Publicar artefatos
-                uses: actions/upload-artifact@v4
-                with:
-                    name: coverage
-                    path: |
-                        .artifacts/coverage.out
-                        .artifacts/coverage.txt
-                        .artifacts/coverage_pct.txt
+            -   name: Build (BASE)
+                working-directory: base
+                run: go build ./...
+
+            -   name: Testes com cobertura (BASE)
+                working-directory: base
+                run: |
+                    mkdir -p .artifacts
+                    go test ./... -race -covermode=atomic -coverprofile=.artifacts/coverage.out
+                    go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
+                    awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
             -   name: Comentar cobertura na PR
-                if: ${{ github.event.pull_request.number }}
                 uses: actions/github-script@v7
                 with:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-                        const pctStr = fs.readFileSync('.artifacts/coverage_pct.txt','utf8').trim();
-                        const pct = Number(pctStr.replace('%',''));
-                        let emoji='🟢', rotulo='verde';
-                        if (pct < 70 && pct > 0) { emoji='🟡'; rotulo='amarela'; }
-                        if (pct === 0)          { emoji='⚪'; rotulo='cinza'; }
-                        if (pct < 0)            { emoji='🔴'; rotulo='vermelha'; }
+
+                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim(); // "12.3%"
+                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim(); // "10.0%"
+                        const head = Number(headStr.replace('%',''));
+                        const base = Number(baseStr.replace('%',''));
+                        const delta = Number((head - base).toFixed(1));
+
+                        // cor do delta
+                        let deltaBadge = `(0%) ⚪`;
+                        if (delta > 0) deltaBadge = `(+${delta}%) 🟢`;
+                        if (delta < 0) deltaBadge = `(${delta}%) 🔴`;
+
+                        // cor do total absoluto, só informativa
+                        let totalEmoji='🟢';
+                        if (head < 70 && head > 0) totalEmoji='🟡';
+                        if (head === 0)            totalEmoji='⚪';
+                        if (head < 0)              totalEmoji='🔴';
+
+                        const min = process.env.COVERAGE_MIN;
+
                         const body = [
                           '<!-- coverage-report -->',
-                          `### ${emoji} Cobertura de testes`,
-                          `**Total**: \`${pctStr}\` (${rotulo})`,
+                          `### ${totalEmoji} Cobertura de testes`,
+                          `**Total (HEAD)**: \`${headStr}\`  ${deltaBadge}  _vs \`develop\` (${baseStr})_`,
                           '',
-                          '- Artefato: `.artifacts/coverage.out`',
-                          '- Regra: merge permitido apenas se **cobertura ≥ 70%**.'
+                          '- Artefatos:',
+                          '  - `head/.artifacts/coverage.out`',
+                          '  - `base/.artifacts/coverage.out`',
+                          `- Regras:`,
+                          `  - **mínimo absoluto ≥ ${min}%**`,
+                          `  - **sem regressão** (Δ ≥ 0%)`
                         ].join('\n');
+
                         const { owner, repo } = context.repo;
                         const issue_number = context.payload.pull_request.number;
                         const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
@@ -142,3 +186,52 @@ jobs:
                         } else {
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
                         }
+
+            -   name: Validar cobertura (mínimo e regressão)
+                env:
+                    COVERAGE_MIN: ${{ env.COVERAGE_MIN }}
+                run: |
+                    set -euo pipefail
+                    HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)       # ex: 12.3%
+                    BASE_STR=$(cat base/.artifacts/coverage_pct.txt)       # ex: 10.0%
+                    HEAD_NUM=${HEAD_STR%\%}
+                    BASE_NUM=${BASE_STR%\%}
+
+                    # parte inteira para comparação com o mínimo
+                    HEAD_FLOOR=${HEAD_NUM%.*}
+                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}%"
+
+                    # calcula delta com awk (suporta float)
+                    DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
+                    echo "Δ vs develop: ${DELTA}%"
+
+                    fail=0
+                    if [[ "$HEAD_NUM" == -* ]]; then
+                      echo "::error title=Cobertura inválida::Cobertura negativa detectada no HEAD (${HEAD_STR})."
+                      fail=1
+                    fi
+                    if (( HEAD_FLOOR < COVERAGE_MIN )); then
+                      echo "::error title=Cobertura insuficiente::Requerido ≥ ${COVERAGE_MIN}%, obtido ${HEAD_STR}."
+                      fail=1
+                    fi
+                    # Reprova se houver regressão (delta < 0.0)
+                    is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
+                    if [ "$is_neg" -eq 1 ]; then
+                      echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."
+                      fail=1
+                    fi
+
+                    if [ "$fail" -ne 0 ]; then exit 1; fi
+
+            -   name: Publicar artefatos
+                uses: actions/upload-artifact@v4
+                with:
+                    name: coverage
+                    path: |
+                        head/.artifacts/coverage.out
+                        head/.artifacts/coverage.txt
+                        head/.artifacts/coverage_pct.txt
+                        base/.artifacts/coverage.out
+                        base/.artifacts/coverage.txt
+                        base/.artifacts/coverage_pct.txt
+
