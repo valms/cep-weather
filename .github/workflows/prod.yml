@@ -1,4 +1,4 @@
-name: Release -> production
+name: develop -> prod
 
 on:
     push:
@@ -32,8 +32,7 @@ jobs:
                     fetch-depth: 0
 
             -   name: Fetch tags
-                run: |
-                    git fetch --tags --force
+                run: git fetch --tags --force
 
             -   name: Descobrir última tag
                 id: last
@@ -50,15 +49,11 @@ jobs:
                     range=""
                     if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
                       range="${{ steps.last.outputs.last_tag }}..HEAD"
-                    else
-                      # primeiro release no repo
-                      range=""
                     fi
 
                     commits=$(git log --no-merges --pretty=format:%B ${range} || true)
 
                     bump="${DEFAULT_BUMP}"
-                    # BREAKING CHANGE domina
                     if echo "$commits" | grep -qiE 'BREAKING CHANGE|!:'; then
                       bump="major"
                     elif echo "$commits" | grep -qiE '^feat(\(.+\))?:'; then
@@ -83,7 +78,7 @@ jobs:
                     }
 
                     if [ -z "${{ steps.last.outputs.last_tag }}" ]; then
-                      MA=0; MI=1; PA=0   # começa em v0.1.0 para 1º release
+                      MA=0; MI=1; PA=0   # começa em v0.1.0 no primeiro release
                     else
                       read MA MI PA < <(parse "${{ steps.last.outputs.last_tag }}")
                       case "${{ steps.bump.outputs.bump }}" in
@@ -96,6 +91,17 @@ jobs:
                     next="${TAG_PREFIX}${MA}.${MI}.${PA}"
                     echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
                     echo "Próxima tag: ${next}"
+
+            -   name: Configure Git committer
+                run: |
+                    git config --local user.name  "github-actions[bot]"
+                    git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            -   name: Ensure token is used for pushes (optional)
+                env:
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
 
             -   name: Criar tag e push
                 env:
@@ -136,7 +142,6 @@ jobs:
                     HEAD: develop
                 run: |
                     set -euo pipefail
-                    # Se já houver PR aberto com esse head/base, reutiliza
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
                     title="release(${BASE}): ${{ steps.next.outputs.next_tag }}"
                     body="Promove \`${HEAD}\` → \`${BASE}\`\n\nRelease: **${{ steps.next.outputs.next_tag }}**"
