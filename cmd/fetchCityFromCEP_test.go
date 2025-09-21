@@ -39,7 +39,7 @@ func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 
 	// CEPs válidos mas que não existem para status 404
 	invalidCEPNotFound := []string{
-		"63195000",
+		"63195001",
 		"60811162",
 		"63746003",
 		"63185004",
