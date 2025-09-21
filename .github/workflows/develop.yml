@@ -37,7 +37,7 @@ jobs:
                     ref: ${{ github.ref }}
 
             -   name: Update remote refs
-                run: git fetch --prune --unshallow origin +refs/heads/*:refs/remotes/origin/*
+                run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
 
             -   name: Calculate divergence from origin/${{ env.BASE }}
                 id: diff
