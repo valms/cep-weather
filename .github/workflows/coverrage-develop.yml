@@ -1,0 +1,52 @@
+name: Atualizar baseline de cobertura
+
+on:
+    push:
+        branches: [ 'develop' ]
+    workflow_dispatch: { }
+
+permissions:
+    contents: read
+    actions: write
+
+jobs:
+    update:
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Checkout do repositório (develop)
+                uses: actions/checkout@v4
+                with: { fetch-depth: 0 }
+
+            -   name: Configurar Go
+                uses: actions/setup-go@v5
+                with: { go-version: '1.22.x', cache: true }
+
+            -   name: Instalar dependências
+                run: go mod download
+
+            -   name: Executar testes e calcular cobertura
+                run: |
+                    set -euo pipefail
+                    mkdir -p .artifacts
+                    ALL_PKGS=$(go list ./...)
+                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
+                    if [ -z "${NON_CMD_PKGS// }" ]; then
+                      echo "0.0%" > .artifacts/coverage_pct.txt
+                    else
+                      COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
+                      go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
+                      go tool cover -func=.artifacts/coverage.out | awk '/^total:/{print $3}' > .artifacts/coverage_pct.txt
+                    fi
+
+            -   name: Publicar baseline de cobertura
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    NEW=$(cat .artifacts/coverage_pct.txt)
+                    echo "Novo baseline: ${NEW}"
+
+                    # Atualiza; se não existir, cria
+                    gh api \
+                      -X PATCH \
+                      repos/:owner/:repo/actions/variables/COVERAGE_BASELINE \
