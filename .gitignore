@@ -2,3 +2,5 @@
 *.patch
 *.diff
 .env
+settings.json
+.vscode

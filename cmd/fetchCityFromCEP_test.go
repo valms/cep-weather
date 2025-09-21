@@ -1,27 +1,93 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
-	"encoding/json"
 )
 
 func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
-	// CEP inválido (menos dígitos ou caracteres inválidos, por exemplo)
-	invalidCEP := "123"
 
-	city, err, status := fetchCityFromCEP(invalidCEP)
+	impl := &WeatherImpl{}
 
-	if status != http.StatusUnprocessableEntity {
-		t.Errorf("esperava status %d, mas veio %d", http.StatusUnprocessableEntity, status)
+	// CEPs inválidos para status 422
+	invalidCEP := []string{
+		"1234567",   // 7 digits
+		"123456789", // 9 digits
+		"abcdefgh",  // non-numeric
+		"1234abcd",  // mixed characters
+		"12345 678", // space included
+		"",          // empty string
+		"<>:{}[];",  // special characters		
 	}
 
-	if err == nil {
-		t.Errorf("esperava um erro, mas veio nil")
+	for _, cep := range invalidCEP {
+		city, err, status := impl.fetchCityFromCEP(cep)
+
+		if status != http.StatusUnprocessableEntity {
+			t.Errorf("esperava status %d, mas veio %d", http.StatusUnprocessableEntity, status)
+		}
+
+		if err == nil {
+			t.Errorf("esperava um erro, mas veio nil")
+		}
+
+		if city != "" {
+			t.Errorf("esperava cidade vazia, mas veio %s", city)
+		}
 	}
 
-	if city != "" {
-		t.Errorf("esperava cidade vazia, mas veio %s", city)
+	// CEPs válidos mas que não existem para status 404
+	invalidCEPNotFound := []string{
+		"63195000",
+		"60811162",
+		"63746003",
+		"63185004",
+	}
+
+	for _, cep := range invalidCEPNotFound {
+		city, err, status := impl.fetchCityFromCEP(cep)
+
+		if status != http.StatusNotFound {
+			t.Errorf("esperava status %d, mas veio %d", http.StatusNotFound, status)
+		}
+
+		if err == nil {
+			t.Errorf("esperava um erro, mas veio nil")
+		}
+
+		if city != "" {
+			t.Errorf("esperava cidade vazia, mas veio %s", city)
+		}
+	}
+}
+
+func TestFetchCityFromCEP_ValidCEP(t *testing.T) {
+
+	impl := &WeatherImpl{}
+
+	//ceps válidos para status 200
+	validCEP := []string{
+		"63195000",
+		"60811160",
+		"63746000",
+		"63185000",
+	}
+
+	for _, cep := range validCEP {
+		city, err, status := impl.fetchCityFromCEP(cep)
+
+		if status != http.StatusOK {
+			t.Errorf("esperava status %d, mas veio %d", http.StatusOK, status)
+		}
+
+		if err != nil {
+			t.Errorf("nao esperava um erro, mas ocorreu: %s", err)
+		}
+
+		if city == "" {
+			t.Errorf("esperava alguma cidade, mas veio vazia")
+		}
 	}
 }
 
