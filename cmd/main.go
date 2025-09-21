@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/joho/godotenv"
-	http2 "github.com/valms/cep-weather/http"
+	"github.com/valms/cep-weather/api"
 )
 
 func main() {
@@ -16,7 +16,7 @@ func main() {
 		fmt.Printf(" error")
 	}
 
-	http.HandleFunc("/", http2.HandleRequest)
+	http.HandleFunc("/temperatura", api.HandleRequest)
 
 	port := os.Getenv("PORT")
 
