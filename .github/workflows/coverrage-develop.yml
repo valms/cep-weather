@@ -1,35 +1,53 @@
-name: Atualizar baseline de cobertura (variables)
+name: Baseline de cobertura (develop)
+
 on:
     push:
         branches: [ develop ]
+
+permissions:
+    contents: write
 
 jobs:
     baseline:
         runs-on: ubuntu-latest
         steps:
             -   uses: actions/checkout@v4
-            -   uses: actions/setup-go@v5
-                with: { go-version: 1.22.x }
+                with: { fetch-depth: 1 }
 
-            -   name: Cobertura (exclui cmd/)
+            -   uses: actions/setup-go@v5
+                with: { go-version: '1.22.x', cache: true }
+
+            -   name: Calcular cobertura
                 id: cov
                 run: |
                     set -euo pipefail
                     ALL=$(go list ./...)
                     PKGS=$(printf "%s\n" $ALL | grep -vE '(^|/)cmd($|/)' || true)
-                    if [ -z "${PKGS// }" ]; then echo "pct=0.0%"; echo "pct=0.0%" >>"$GITHUB_OUTPUT"; exit 0; fi
+                    if [ -z "${PKGS// }" ]; then
+                      echo "pct=0.0%" >> "$GITHUB_OUTPUT"; exit 0
+                    fi
                     COVERPKG=$(printf "%s\n" $PKGS | paste -sd, -)
                     go test $PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=coverage.out
                     PCT=$(go tool cover -func=coverage.out | awk '/^total:/{print $3}')
                     echo "pct=${PCT}" >> "$GITHUB_OUTPUT"
 
-            -   name: Publicar baseline na release fixa
-                uses: softprops/action-gh-release@v2
-                with:
-                    tag_name: coverage-baseline
-                    name: Coverage Baseline
-                    body: ${{ steps.cov.outputs.pct }}
-                    make_latest: false
-                    prerelease: true
+            -   name: Publicar/atualizar release coverage-baseline
                 env:
-                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    GH_TOKEN: ${{ github.token }}
+                    PCT: ${{ steps.cov.outputs.pct }}
+                run: |
+                    set -euo pipefail
+                    tag="coverage-baseline"
+                    title="Coverage baseline"
+                    body="${PCT}"
+
+                    # garante que a tag exista no remoto (leve e forçada)
+                    git tag -f "$tag" || true
+                    git push -f origin "refs/tags/$tag" || true
+
+                    # cria ou atualiza a release com o valor no corpo
+                    if gh release view "$tag" >/dev/null 2>&1; then
+                      gh release edit "$tag" --notes "$body"
+                    else
+                      gh release create "$tag" --title "$title" --notes "$body"
+                    fi
