@@ -25,7 +25,8 @@ jobs:
         steps:
             -   name: Checkout
                 uses: actions/checkout@v4
-                with: { fetch-depth: 0 }
+                with:
+                    fetch-depth: 0
 
             -   name: Buscar tags
                 run: git fetch --tags --force
@@ -43,17 +44,19 @@ jobs:
                 run: |
                     set -euo pipefail
                     mkdir -p .artifacts
-                    # preview simples desde a última tag
                     range=""
                     if [ -n "${{ steps.last.outputs.tag }}" ]; then
                       range="${{ steps.last.outputs.tag }}..HEAD"
                     fi
                     git log --no-merges --pretty=format:'- %s (%h)' ${range} > .artifacts/changelog-pt.md || true
-                    if [ ! -s .artifacts/changelog-pt.md ]; then echo "_Sem mudanças listadas_" > .artifacts/changelog-pt.md; fi
+                    if [ ! -s .artifacts/changelog-pt.md ]; then
+                      echo "_Sem mudanças listadas_" > .artifacts/changelog-pt.md
+                    fi
                     echo "path=.artifacts/changelog-pt.md" >> "$GITHUB_OUTPUT"
 
             -   name: Garantir rótulo
-                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
@@ -68,11 +71,16 @@ jobs:
                     HEAD: develop
                 run: |
                     set -euo pipefail
-                    CHANGELOG_CONTENT="$(cat '${{ steps.changelog.outputs.path }}')"
+                    CHANGELOG_PATH="${{ steps.changelog.outputs.path }}"
+                    CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}" 2>/dev/null || echo "_Sem mudanças listadas_")"
+
+                    LAST_ROLL="${{ steps.last.outputs.tag }}"
+                    if [ -z "${LAST_ROLL// }" ]; then LAST_ROLL="<nenhum>"; fi
+
                     {
                       echo "Promove \`develop\` → \`${BASE}\`"
                       echo
-                      echo "**Rollback sugerido:** **${{ steps.last.outputs.tag || '<nenhum>' }}**"
+                      echo "**Rollback sugerido:** **${LAST_ROLL}**"
                       echo
                       echo "${CHANGELOG_CONTENT}"
                     } > .pr_body.md

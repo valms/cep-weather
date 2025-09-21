@@ -49,7 +49,8 @@ jobs:
 
             -   name: Garantir rótulo do PR
                 if: steps.diff.outputs.count != '0'
-                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
@@ -60,7 +61,8 @@ jobs:
             -   name: Abrir ou atualizar PR
                 id: pr
                 if: steps.diff.outputs.count != '0'
-                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
