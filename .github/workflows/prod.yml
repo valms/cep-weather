@@ -15,7 +15,7 @@ permissions:
     issues: write
 
 env:
-    PROD_BRANCH: production
+    PROD_BRANCH: master
     TAG_PREFIX: v
     DEFAULT_BUMP: patch
     PR_LABEL: type:release
