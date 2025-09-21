@@ -2,13 +2,12 @@ name: feature → develop (PR + CI)
 
 on:
     push:
-        branches: [ 'feature/**' ]        # dispara para criar/atualizar PR
+        branches: [ 'feature/**' ]
     pull_request:
-        branches: [ 'develop' ]           # dispara CI quando há PR para develop
+        branches: [ 'develop' ]
         types: [ opened, synchronize, reopened ]
 
 concurrency:
-    # usa o nome da branch em push, e o número da PR em pull_request
     group: pr-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}
     cancel-in-progress: true
 
@@ -18,17 +17,18 @@ env:
     PR_LABEL: type:feature
     PR_LABEL_COLOR: 0E8A16
     PR_LABEL_DESC: Feature
-    COVERAGE_MIN: '70'                # % mínima exigida
+    COVERAGE_MIN: '70'
 
 jobs:
     pr:
         name: Abrir/atualizar PR
-        if: github.event_name == 'push'
+        if: ${{ github.event_name == 'push' }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
             pull-requests: write
             issues: write
+
         steps:
             -   name: Checkout
                 uses: actions/checkout@v5
@@ -52,8 +52,9 @@ jobs:
                     echo "Há ${count} commit(s) à frente de origin/${BASE}."
 
             -   name: Garantir label
-                if: steps.diff.outputs.count != '0'
-                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
@@ -62,8 +63,9 @@ jobs:
                     fi
 
             -   name: Abrir (ou pegar) PR
-                if: steps.diff.outputs.count != '0'
-                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
@@ -79,7 +81,7 @@ jobs:
 
     ci:
         name: Testes & Cobertura
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' }}
         runs-on: ubuntu-latest
         permissions:
             contents: read
@@ -139,30 +141,29 @@ jobs:
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
             -   name: Comentar cobertura na PR
+                if: ${{ always() }}
                 uses: actions/github-script@v7
                 with:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-
                         const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim(); // "12.3%"
                         const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim(); // "10.0%"
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
                         const delta = Number((head - base).toFixed(1));
 
-                        // cor do delta
+                        // delta colorido
                         let deltaBadge = `(0%) ⚪`;
                         if (delta > 0) deltaBadge = `(+${delta}%) 🟢`;
                         if (delta < 0) deltaBadge = `(${delta}%) 🔴`;
 
-                        // cor do total absoluto, só informativa
+                        // status absoluto só informativo
+                        const min = Number(process.env.COVERAGE_MIN || '70');
                         let totalEmoji='🟢';
-                        if (head < 70 && head > 0) totalEmoji='🟡';
-                        if (head === 0)            totalEmoji='⚪';
-                        if (head < 0)              totalEmoji='🔴';
-
-                        const min = process.env.COVERAGE_MIN;
+                        if (head < min && head > 0) totalEmoji='🟡';
+                        if (head === 0)             totalEmoji='⚪';
+                        if (head < 0)               totalEmoji='🔴';
 
                         const body = [
                           '<!-- coverage-report -->',
@@ -172,9 +173,9 @@ jobs:
                           '- Artefatos:',
                           '  - `head/.artifacts/coverage.out`',
                           '  - `base/.artifacts/coverage.out`',
-                          `- Regras:`,
+                          '- Regras:',
                           `  - **mínimo absoluto ≥ ${min}%**`,
-                          `  - **sem regressão** (Δ ≥ 0%)`
+                          '  - **sem regressão** (Δ ≥ 0%)'
                         ].join('\n');
 
                         const { owner, repo } = context.repo;
@@ -201,7 +202,7 @@ jobs:
                     HEAD_FLOOR=${HEAD_NUM%.*}
                     echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}%"
 
-                    # calcula delta com awk (suporta float)
+                    # delta float
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
                     echo "Δ vs develop: ${DELTA}%"
 
@@ -214,7 +215,7 @@ jobs:
                       echo "::error title=Cobertura insuficiente::Requerido ≥ ${COVERAGE_MIN}%, obtido ${HEAD_STR}."
                       fail=1
                     fi
-                    # Reprova se houver regressão (delta < 0.0)
+                    # reprova se houver regressão (delta < 0.0)
                     is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
                     if [ "$is_neg" -eq 1 ]; then
                       echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."
@@ -234,4 +235,3 @@ jobs:
                         base/.artifacts/coverage.out
                         base/.artifacts/coverage.txt
                         base/.artifacts/coverage_pct.txt
-
