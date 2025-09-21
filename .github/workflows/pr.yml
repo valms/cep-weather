@@ -1,4 +1,4 @@
-name: feature → develop
+name: feature → develop (pipeline)
 
 on:
     push:
@@ -8,22 +8,27 @@ concurrency:
     group: pr-${{ github.ref_name }}
     cancel-in-progress: true
 
+permissions:
+    contents: read
+    pull-requests: write
+    issues: write
+
 env:
     BASE: develop
     HEAD: ${{ github.ref_name }}
     PR_LABEL: type:feature
     PR_LABEL_COLOR: 0E8A16
     PR_LABEL_DESC: Feature
-
-permissions:
-    contents: read
-    pull-requests: write
-    issues: write
+    COVERAGE_MIN: '80'
 
 jobs:
     pr:
         name: Abrir/atualizar PR
         runs-on: ubuntu-latest
+        outputs:
+            pr_number: ${{ steps.out.outputs.pr_number }}
+            head_sha: ${{ steps.out.outputs.head_sha }}
+            base_sha: ${{ steps.out.outputs.base_sha }}
         steps:
             -   name: Checkout
                 uses: actions/checkout@v5
@@ -34,37 +39,63 @@ jobs:
             -   name: Atualizar refs
                 run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
 
-            -   name: Só cria PR se houver diferenças
+            -   name: Diferenças HEAD vs origin/${{ env.BASE }}
                 id: diff
                 run: |
                     set -euo pipefail
-                    count=$(git rev-list --right-only --count origin/${{ env.BASE }}...${{ env.HEAD }} 2>/dev/null || echo 0)
-                    echo "count=${count}" >>"$GITHUB_OUTPUT"
-                    if [ "$count" -eq 0 ]; then
-                      echo "Sem diferenças. Encerrando."
-                      exit 0
-                    fi
+                    count=$(git rev-list --right-only --count origin/${BASE}...${HEAD} 2>/dev/null || echo 0)
+                    echo "count=${count}" >> "$GITHUB_OUTPUT"
+                    echo "Commits à frente: ${count}"
 
             -   name: Garantir label
-                if: ${{ steps.diff.outputs.count != '0' }}
+                if: steps.diff.outputs.count != '0'
                 env:
-                    GH_TOKEN: ${{ github.token }}
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
-                    found=$(gh label list --search "${{ env.PR_LABEL }}" --limit 1 --json name --jq '.[0].name // ""')
-                    if [ "${found}" != "${{ env.PR_LABEL }}" ]; then
-                      gh label create "${{ env.PR_LABEL }}" --color "${{ env.PR_LABEL_COLOR }}" --description "${{ env.PR_LABEL_DESC }}"
+                    found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
+                    if [ "${found}" != "${PR_LABEL}" ]; then
+                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
                     fi
 
-            -   name: Abrir (ou pegar) PR
-                if: ${{ steps.diff.outputs.count != '0' }}
+            -   name: Abrir/pegar PR
+                id: pr
+                if: steps.diff.outputs.count != '0'
                 env:
-                    GH_TOKEN: ${{ github.token }}
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
-                    num=$(gh pr list --base "${{ env.BASE }}" --head "${{ env.HEAD }}" --state open --json number --jq '.[0].number // empty')
+                    num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
                     if [ -z "${num}" ]; then
-                      title="feat: ${{ env.HEAD }} → ${{ env.BASE }}"
-                      body="PR automática de \`${{ env.HEAD }}\` para \`${{ env.BASE }}\`."
-                      gh pr create --base "${{ env.BASE }}" --head "${{ env.HEAD }}" --title "${title}" --body "${body}" --assignee "valms" --label "${{ env.PR_LABEL }}"
+                      title="feat: ${HEAD} → ${BASE}"
+                      body="PR automática de \`${HEAD}\` para \`${BASE}\`."
+                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body "${body}" --assignee "valms" --label "${PR_LABEL}"
+                      num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
                     fi
+                    head_sha=$(gh pr view "${num}" --json headRefOid --jq .headRefOid)
+                    base_sha=$(gh pr view "${num}" --json baseRefOid --jq .baseRefOid)
+                    echo "pr_number=${num}" >> "$GITHUB_OUTPUT"
+                    echo "head_sha=${head_sha}" >> "$GITHUB_OUTPUT"
+                    echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
+                    echo "PR #${num} | head=${head_sha} base=${base_sha}"
+
+            -   name: Exportar saídas
+                id: out
+                run: |
+                    echo "pr_number=${{ steps.pr.outputs.pr_number }}" >> "$GITHUB_OUTPUT" || true
+                    echo "head_sha=${{ steps.pr.outputs.head_sha }}"   >> "$GITHUB_OUTPUT" || true
+                    echo "base_sha=${{ steps.pr.outputs.base_sha }}"   >> "$GITHUB_OUTPUT" || true
+
+    ci:
+        name: Testes & Cobertura
+        needs: pr
+        if: ${{ needs.pr.outputs.pr_number != '' }}   # só roda se abriu/achou PR
+        uses: ./.github/workflows/ci.yml
+        permissions:
+            contents: read
+            pull-requests: write
+        with:
+            pr_number: ${{ needs.pr.outputs.pr_number }}
+            head_sha: ${{ needs.pr.outputs.head_sha }}
+            base_sha: ${{ needs.pr.outputs.base_sha }}
+            coverage_min: ${{ env.COVERAGE_MIN }}

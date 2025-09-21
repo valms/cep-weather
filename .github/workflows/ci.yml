@@ -1,24 +1,13 @@
-name: Testes & Cobertura (PR → develop)
+name: Reusable CI (Go coverage)
 
 on:
-    pull_request:
-        branches: [ 'develop' ]
-        types: [ opened, synchronize, reopened ]
-    workflow_run:
-        workflows: [ 'feature → develop' ]
-        types: [ completed ]
-
-concurrency:
-    group: ci-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || github.event.pull_request.number }}
-    cancel-in-progress: true
-
-permissions:
-    contents: read
-    pull-requests: write
-
-
-env:
-    COVERAGE_MIN: '80'
+    workflow_call:
+        inputs:
+            pr_number: { type: string, required: true }
+            head_sha: { type: string, required: true }
+            base_sha: { type: string, required: true }
+            coverage_min:{ type:
+                string, required: true }
 
 jobs:
     ci:
@@ -26,42 +15,19 @@ jobs:
         runs-on: ubuntu-latest
 
         steps:
-            -   name: Resolver PR/SHAs (workflow_run)
-                if: ${{ github.event_name == 'workflow_run' }}
-                id: ctx
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                run: |
-                    set -euo pipefail
-                    HEAD_BRANCH='${{ github.event.workflow_run.head_branch }}'
-                    HEAD_SHA='${{ github.event.workflow_run.head_sha }}'
-                    PR_NUM=$(gh pr list --head "$HEAD_BRANCH" --base develop --state open --json number --jq '.[0].number // empty')
-                    if [ -z "$PR_NUM" ]; then
-                      echo "Nenhuma PR aberta de $HEAD_BRANCH → develop. Encerrando."
-                      exit 1
-                    fi
-                    BASE_SHA=$(gh pr view "$PR_NUM" --json baseRefOid --jq .baseRefOid)
-                    echo "pr_number=$PR_NUM"   >> "$GITHUB_OUTPUT"
-                    echo "head_sha=$HEAD_SHA"  >> "$GITHUB_OUTPUT"
-                    echo "base_sha=$BASE_SHA"  >> "$GITHUB_OUTPUT"
-
             -   name: Checkout HEAD
                 uses: actions/checkout@v5
                 with:
                     fetch-depth: 1
                     path: head
-                    ref: ${{ github.event_name == 'pull_request'
-                        && github.event.pull_request.head.sha
-                        || steps.ctx.outputs.head_sha }}
+                    ref: ${{ inputs.head_sha }}
 
             -   name: Checkout BASE (develop)
                 uses: actions/checkout@v5
                 with:
                     fetch-depth: 1
                     path: base
-                    ref: ${{ github.event_name == 'pull_request'
-                        && github.event.pull_request.base.sha
-                        || steps.ctx.outputs.base_sha }}
+                    ref: ${{ inputs.base_sha }}
 
             -   name: Setup Go
                 uses: actions/setup-go@v5
@@ -73,11 +39,7 @@ jobs:
                 working-directory: head
                 run: go mod download
 
-            -   name: Build (HEAD)
-                working-directory: head
-                run: go build ./...
-
-            -   name: Testes c/ cobertura (HEAD, exclui cmd/)
+            -   name: Testes (HEAD) excluindo cmd/
                 working-directory: head
                 run: |
                     set -euo pipefail
@@ -99,11 +61,7 @@ jobs:
                 working-directory: base
                 run: go mod download
 
-            -   name: Build (BASE)
-                working-directory: base
-                run: go build ./...
-
-            -   name: Testes c/ cobertura (BASE, exclui cmd/)
+            -   name: Testes (BASE) excluindo cmd/
                 working-directory: base
                 run: |
                     set -euo pipefail
@@ -127,17 +85,20 @@ jobs:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-                        const min = Number(process.env.COVERAGE_MIN || '70');
+                        const min = Number('${{ inputs.coverage_min }}');
+
                         const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim();
                         const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim();
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
                         const delta = Number((head - base).toFixed(1));
                         const deltaStr = `${delta>0?'+':''}${delta}%`;
+
                         let emoji = '🟢';
                         if (delta < 0)       emoji = '🔴';
                         else if (head === 0) emoji = '⚪';
                         else if (head < min) emoji = '🟡';
+
                         const body = [
                           '<!-- coverage-report -->',
                           `### ${emoji} Cobertura de testes`,
@@ -148,12 +109,8 @@ jobs:
                           'sem regressão (Δ ≥ 0%)'
                         ].join('\n');
 
-                        // PR number para ambos os eventos
-                        const prNum = `${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}` ||
-                                      `${{ github.event_name == 'workflow_run' && steps.ctx.outputs.pr_number || '' }}`;
-                        const issue_number = Number(prNum);
                         const { owner, repo } = context.repo;
-
+                        const issue_number = Number('${{ inputs.pr_number }}');
                         const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
                         const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
                         if (mine) {
@@ -163,6 +120,8 @@ jobs:
                         }
 
             -   name: Validar cobertura (mínimo + regressão)
+                env:
+                    MIN: ${{ inputs.coverage_min }}
                 run: |
                     set -euo pipefail
                     HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)
@@ -171,4 +130,16 @@ jobs:
                     BASE_NUM=${BASE_STR%\%}
                     HEAD_FLOOR=${HEAD_NUM%.*}
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
-                    echo "HEAD: ${HEAD_STR} | BASE: ${B_
+                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${MIN}% | Δ: ${DELTA}%"
+                    fail=0
+                    if [[ "$HEAD_NUM" == -* ]]; then
+                      echo "::error title=Cobertura inválida::Cobertura negativa (${HEAD_STR})."; fail=1
+                    fi
+                    if (( HEAD_FLOOR < MIN )); then
+                      echo "::error title=Cobertura insuficiente::Requerido ≥ ${MIN}%, obtido ${HEAD_STR}."; fail=1
+                    fi
+                    is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
+                    if [ "$is_neg" -eq 1 ]; then
+                      echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."; fail=1
+                    fi
+                    if [ "$fail" -ne 0 ]; then exit 1; fi
