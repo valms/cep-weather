@@ -6,8 +6,7 @@ on:
             pr_number: { type: string, required: true }
             head_sha: { type: string, required: true }
             base_sha: { type: string, required: true }
-            coverage_min:{ type:
-                string, required: true }
+            coverage_min: { type: string, required: true }
 
 jobs:
     ci:
