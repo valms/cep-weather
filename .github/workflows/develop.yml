@@ -222,12 +222,12 @@ jobs:
                     if [ "$min" != "0" ]; then
                       head_floor=${head%.*}
                       if (( head_floor < min )); then
-                        echo "::error title=Coverage below minimum::Got ${HEAD_PCT}, required ≥ ${min}%"
+                        echo "::error title=Cobertura abaixo do mínimo permitido::Cobertura: ${HEAD_PCT}, cobertura mínima precisa ser ≥ ${min}%"
                         failed=1
                       fi
                     fi
                     if awk -v d="$delta" 'BEGIN{exit !(d<0)}'; then
-                      echo "::error title=Coverage regression::Change: ${delta}% (current ${HEAD_PCT} < base ${BASE_PCT})"
+                      echo "::error title=Houve regreçao de cobertura::Alteracao: ${delta}% (current ${HEAD_PCT} < base ${BASE_PCT})"
                       failed=1
                     fi
                     echo "Coverage change vs develop: ${delta}%"
