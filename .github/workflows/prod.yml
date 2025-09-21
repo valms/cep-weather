@@ -45,15 +45,14 @@ jobs:
                 id: check_diff
                 run: |
                     set -euo pipefail
-
-                    # Verifica se develop está atrás do master
+                    # develop atrás de master?
                     behind=$(git rev-list --count HEAD..origin/${PROD_BRANCH})
+                    echo "behind_count=${behind}" >> "$GITHUB_OUTPUT"
                     if [ "$behind" -gt 0 ]; then
-                      echo "::error::Branch develop está $behind commits atrás do ${PROD_BRANCH}. Faça rebase primeiro."
-                      exit 1
+                      echo "::warning::Branch develop está $behind commits atrás de ${PROD_BRANCH}. Rebase recomendado."
                     fi
 
-                    # Verifica se há commits para promover
+                    # commits a promover?
                     ahead=$(git rev-list --count origin/${PROD_BRANCH}..HEAD)
                     echo "ahead_count=${ahead}" >> "$GITHUB_OUTPUT"
                     echo "Branch develop está $ahead commits à frente de ${PROD_BRANCH}"
@@ -72,15 +71,16 @@ jobs:
                     set -euo pipefail
                     mkdir -p .artifacts
 
-                    range="${{ steps.last.outputs.tag }}..HEAD"
-                    if [ -z "${{ steps.last.outputs.tag }}" ]; then
-                      range="HEAD"
+                    range=""
+                    if [ -n "${{ steps.last.outputs.tag }}" ]; then
+                      range="${{ steps.last.outputs.tag }}..HEAD"
                     fi
 
                     {
                       echo "### 🔄 Mudanças desde ${{ steps.last.outputs.tag || 'início' }}"
                       echo
-                      git log --no-merges --pretty=format:'- %s (%h)' ${range} || echo "_Sem mudanças_"
+                      # se range vazio, git log lista tudo desde o início
+                      git log --no-merges --pretty=format:'- %s (%h)' ${range} || true
                       echo
                       echo "### 🧪 Testes e Validações"
                       echo "- [ ] Testes executados com sucesso"
@@ -110,44 +110,35 @@ jobs:
                     HEAD: develop
                 run: |
                     set -euo pipefail
-
                     CHANGELOG_PATH="${{ steps.changelog.outputs.path }}"
                     CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}")"
                     LAST_ROLL="${{ steps.last.outputs.tag }}"
+                    BEHIND="${{ steps.check_diff.outputs.behind_count }}"
 
-                    # Monta corpo do PR
                     {
                       echo "## 🚀 Promoção para Produção"
                       echo "- De: \`develop\`"
                       echo "- Para: \`${BASE}\`"
                       echo
-                      echo "### ⚠️ Rollback"
-                      echo "Tag para rollback: **${LAST_ROLL:-<nenhuma>}**"
+                      if [ "${BEHIND}" != "0" ]; then
+                        echo "### ⚠️ Aviso"
+                        echo "Branch \`develop\` está **${BEHIND}** commits atrás de \`${BASE}\`. Rebase recomendado antes do merge."
+                        echo
+                      fi
+                      echo "### ⏪ Rollback"
+                      echo "Tag sugerida: **${LAST_ROLL:-<nenhuma>}**"
                       echo
                       echo "${CHANGELOG_CONTENT}"
                     } > .pr_body.md
 
-                    # Busca PR existente ou cria novo
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
                     title="release(${BASE}): preview changes"
-
                     if [ -z "${num}" ]; then
-                      echo "Criando novo PR..."
-                      gh pr create \
-                        --base "${BASE}" \
-                        --head "${HEAD}" \
-                        --title "${title}" \
-                        --body-file .pr_body.md \
-                        --label "${PR_LABEL}"
-
+                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
                       num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
                     else
-                      echo "Atualizando PR #${num}..."
-                      gh pr edit "${num}" \
-                        --title "${title}" \
-                        --body-file .pr_body.md
+                      gh pr edit "${num}" --title "${title}" --body-file .pr_body.md
                     fi
-
                     echo "pr_number=${num}" >> "$GITHUB_OUTPUT"
 
             -   name: Validação final
