@@ -147,39 +147,34 @@ jobs:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
-                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim(); // "12.3%"
-                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim(); // "10.0%"
+
+                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim();
+                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim();
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
+                        const min  = Number(process.env.COVERAGE_MIN || '70');
+
                         const delta = Number((head - base).toFixed(1));
+                        const deltaStr = `${delta > 0 ? '+' : ''}${delta}%`;
 
-                        // delta colorido
-                        let deltaBadge = `(0%) ⚪`;
-                        if (delta > 0) deltaBadge = `(+${delta}%) 🟢`;
-                        if (delta < 0) deltaBadge = `(${delta}%) 🔴`;
-
-                        // status absoluto só informativo
-                        const min = Number(process.env.COVERAGE_MIN || '70');
-                        let totalEmoji='🟢';
-                        if (head < min && head > 0) totalEmoji='🟡';
-                        if (head === 0)             totalEmoji='⚪';
-                        if (head < 0)               totalEmoji='🔴';
+                        let emoji = '🟢';
+                        if (delta < 0)            emoji = '🔴';
+                        else if (head === 0)      emoji = '⚪';
+                        else if (head < min)      emoji = '🟡';
 
                         const body = [
                           '<!-- coverage-report -->',
-                          `### ${totalEmoji} Cobertura de testes`,
-                          `**Total (HEAD)**: \`${headStr}\`  ${deltaBadge}  _vs \`develop\` (${baseStr})_`,
+                          `### ${emoji} Cobertura de testes`,
+                          `Total ${headStr} (${deltaStr})`,
                           '',
-                          '- Artefatos:',
-                          '  - `head/.artifacts/coverage.out`',
-                          '  - `base/.artifacts/coverage.out`',
-                          '- Regras:',
-                          `  - **mínimo absoluto ≥ ${min}%**`,
-                          '  - **sem regressão** (Δ ≥ 0%)'
+                          'Regras:',
+                          `mínimo absoluto ≥ ${min}%`,
+                          'sem regressão (Δ ≥ 0%)'
                         ].join('\n');
 
                         const { owner, repo } = context.repo;
                         const issue_number = context.payload.pull_request.number;
+
                         const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
                         const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
                         if (mine) {
@@ -198,11 +193,9 @@ jobs:
                     HEAD_NUM=${HEAD_STR%\%}
                     BASE_NUM=${BASE_STR%\%}
 
-                    # parte inteira para comparação com o mínimo
                     HEAD_FLOOR=${HEAD_NUM%.*}
                     echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}%"
 
-                    # delta float
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
                     echo "Δ vs develop: ${DELTA}%"
 
@@ -215,7 +208,6 @@ jobs:
                       echo "::error title=Cobertura insuficiente::Requerido ≥ ${COVERAGE_MIN}%, obtido ${HEAD_STR}."
                       fail=1
                     fi
-                    # reprova se houver regressão (delta < 0.0)
                     is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
                     if [ "$is_neg" -eq 1 ]; then
                       echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."
