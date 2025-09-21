@@ -176,10 +176,10 @@ jobs:
                         };
                         const body = [
                           '<!-- coverage-gate -->',
-                          `### ${getEmoji()} Coverage Report`,
-                          `- Current: **${headCoverage}**`,
-                          `- Base (develop): **${baseCoverage}**`,
-                          `- Change: **${delta}%**`
+                          `### ${getEmoji()} Análise de Cobertura`,
+                          `- Atual: **${headCoverage}**`,
+                          `- Cobertura da Develop: **${baseCoverage}**`,
+                          `- Delta (diferença): **${delta}%**`
                         ].join('\n');
                         const {owner, repo} = context.repo;
                         const {data: comments} = await github.rest.issues.listComments({
