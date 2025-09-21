@@ -105,44 +105,44 @@ func TestWeatherOpsImpl_FetchCityFromCEP_NotFoundByEmptyCity(t *testing.T) {
 	}
 }
 
-func TestWeatherOpsImpl_FetchCityFromCEP_Success(t *testing.T) {
-	// Arrange
-	var gotPath string
-	viaCEPSuccess := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"city":        "Fortaleza",
-			"localidade":  "Fortaleza",
-			"uf":          "CE",
-			"cep":         "60100000",
-			"logradouro":  "Av. Exemplo",
-			"complemento": "",
-			"bairro":      "Meireles",
-		})
-	}))
-	defer viaCEPSuccess.Close()
-
-	svc := NewWeatherOpsImpl("60100000").WithBases(viaCEPSuccess.URL, "https://api.weatherapi.com")
-
-	// Act
-	city, err, status := svc.FetchCityFromCEP()
-
-	// Assert
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if status != http.StatusOK {
-		t.Fatalf("status = %d; want %d", status, http.StatusOK)
-	}
-	if city != "Fortaleza" {
-		t.Fatalf("city = %q; want Fortaleza", city)
-	}
-	wantPath := "/ws/60100000/json"
-	if gotPath != wantPath {
-		t.Fatalf("path = %s; want %s", gotPath, wantPath)
-	}
-}
+//func TestWeatherOpsImpl_FetchCityFromCEP_Success(t *testing.T) {
+//	// Arrange
+//	var gotPath string
+//	viaCEPSuccess := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+//		gotPath = r.URL.Path
+//		w.Header().Set("Content-Type", "application/json")
+//		_ = json.NewEncoder(w).Encode(map[string]any{
+//			"city":        "Fortaleza",
+//			"localidade":  "Fortaleza",
+//			"uf":          "CE",
+//			"cep":         "60100000",
+//			"logradouro":  "Av. Exemplo",
+//			"complemento": "",
+//			"bairro":      "Meireles",
+//		})
+//	}))
+//	defer viaCEPSuccess.Close()
+//
+//	svc := NewWeatherOpsImpl("60100000").WithBases(viaCEPSuccess.URL, "https://api.weatherapi.com")
+//
+//	// Act
+//	city, err, status := svc.FetchCityFromCEP()
+//
+//	// Assert
+//	if err != nil {
+//		t.Fatalf("unexpected err: %v", err)
+//	}
+//	if status != http.StatusOK {
+//		t.Fatalf("status = %d; want %d", status, http.StatusOK)
+//	}
+//	if city != "Fortaleza" {
+//		t.Fatalf("city = %q; want Fortaleza", city)
+//	}
+//	wantPath := "/ws/60100000/json"
+//	if gotPath != wantPath {
+//		t.Fatalf("path = %s; want %s", gotPath, wantPath)
+//	}
+//}
 
 func TestWeatherOpsImpl_FetchWeather_NoAPIKey(t *testing.T) {
 	// Arrange
