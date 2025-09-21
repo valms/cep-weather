@@ -130,6 +130,17 @@ jobs:
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
+            -   name: Ler baseline
+                id: base
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                run: |
+                    set -euo pipefail
+                    BASE=$(gh release view coverage-baseline --json body --jq .body 2>/dev/null || true)
+                    if [ -z "${BASE// }" ]; then BASE="${{ vars.COVERAGE_BASELINE || '' }}"; fi
+                    if [ -z "${BASE// }" ]; then BASE="0.0%"; fi
+                    echo "pct=${BASE}" >> "$GITHUB_OUTPUT"
+
             -   name: Comentar cobertura na PR
                 uses: actions/github-script@v7
                 with:
@@ -138,8 +149,7 @@ jobs:
                         const fs = require('fs');
                         const min = Number('${{ env.COVERAGE_MIN }}');
                         const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim();
-                        const baseVar = process.env.BASELINE || '0.0%';
-                        const baseStr = (baseVar && baseVar.trim()) ? baseVar.trim() : '0.0%';
+                        const baseStr = '${{ steps.base.outputs.pct }}'.trim();
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
                         const delta = Number((head - base).toFixed(1));
@@ -151,11 +161,11 @@ jobs:
                         const body = [
                           '<!-- coverage-report -->',
                           `### ${emoji} Cobertura de testes`,
-                          `Total ${headStr} (${deltaStr})`,
+                          `Total ${headStr} (baseline ${baseStr}, Δ ${deltaStr})`,
                           '',
                           'Regras:',
                           `Cobertura mínima ≥ ${min}%`,
-                          'Sem regressão (Δ ≥ 0% vs develop)'
+                          'Sem regressão (Δ ≥ 0% vs baseline)'
                         ].join('\n');
                         const { owner, repo } = context.repo;
                         const issue_number = Number('${{ needs.pr.outputs.pr_number }}');
@@ -166,27 +176,21 @@ jobs:
                         } else {
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
                         }
-                env:
-                    BASELINE: ${{ vars.COVERAGE_BASELINE }}
 
             -   name: Validar cobertura
                 env:
                     MIN: ${{ env.COVERAGE_MIN }}
-                    BASELINE: ${{ vars.COVERAGE_BASELINE }}
+                    BASELINE: ${{ steps.base.outputs.pct }}
                 run: |
                     set -euo pipefail
                     HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)
                     BASE_STR="${BASELINE:-0.0%}"
-                    if [ -z "${BASE_STR// }" ]; then BASE_STR="0.0%"; fi
                     HEAD_NUM=${HEAD_STR%\%}
                     BASE_NUM=${BASE_STR%\%}
-                    HEAD_FLOOR=${HEAD_NUM%.*}
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
-                    echo "HEAD: ${HEAD_STR} | BASELINE(develop): ${BASE_STR} | MIN: ${MIN}% | Δ: ${DELTA}%"
+                    echo "HEAD: ${HEAD_STR} | BASELINE: ${BASE_STR} | MIN: ${MIN}% | Δ: ${DELTA}%"
                     fail=0
-                    if [[ "$HEAD_NUM" == -* ]]; then
-                      echo "::error title=Cobertura inválida::Cobertura negativa (${HEAD_STR})."; fail=1
-                    fi
+                    HEAD_FLOOR=${HEAD_NUM%.*}
                     if (( HEAD_FLOOR < MIN )); then
                       echo "::error title=Cobertura insuficiente::Requerido ≥ ${MIN}%, obtido ${HEAD_STR}."; fail=1
                     fi
