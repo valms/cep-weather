@@ -3,9 +3,6 @@ name: feature → develop (PR + CI)
 on:
     push:
         branches: [ 'feature/**' ]
-    pull_request:
-        branches: [ 'develop' ]
-        types: [ opened, synchronize, reopened ]
 
 concurrency:
     group: pr-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref_name }}
