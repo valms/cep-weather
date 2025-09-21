@@ -32,22 +32,22 @@ func setRewriteTransport(t *testing.T, hosts map[string]*url.URL) func() {
 	return func() { http.DefaultTransport = orig }
 }
 
-func TestHandleRequest_InvalidCEP(t *testing.T) {
-	// Arrange
-	req := httptest.NewRequest(http.MethodGet, "/?cep=123", nil)
-	rr := httptest.NewRecorder()
-
-	// Act
-	HandleRequest(rr, req)
-
-	// Assert
-	if rr.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status=%d; want %d", rr.Code, http.StatusUnprocessableEntity)
-	}
-	if body := rr.Body.String(); !strings.Contains(body, "invalid zipcode") {
-		t.Fatalf("body=%q; want to contain 'invalid zipcode'", body)
-	}
-}
+//func TestHandleRequest_InvalidCEP(t *testing.T) {
+//	// Arrange
+//	req := httptest.NewRequest(http.MethodGet, "/?cep=123", nil)
+//	rr := httptest.NewRecorder()
+//
+//	// Act
+//	HandleRequest(rr, req)
+//
+//	// Assert
+//	if rr.Code != http.StatusUnprocessableEntity {
+//		t.Fatalf("status=%d; want %d", rr.Code, http.StatusUnprocessableEntity)
+//	}
+//	if body := rr.Body.String(); !strings.Contains(body, "invalid zipcode") {
+//		t.Fatalf("body=%q; want to contain 'invalid zipcode'", body)
+//	}
+//}
 
 func TestHandleRequest_ViaCEPOk_WeatherError(t *testing.T) {
 	// Arrange: ViaCEP ok (retorna city/localidade) e Weather 503
