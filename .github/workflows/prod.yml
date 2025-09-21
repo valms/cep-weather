@@ -5,161 +5,55 @@ on:
         branches: [ 'develop' ]
 
 concurrency:
-    group: release-${{ github.ref_name }}
+    group: rel-pr-${{ github.ref_name }}
     cancel-in-progress: false
 
 permissions:
-    contents: write
+    contents: read
     pull-requests: write
     issues: write
 
 env:
     PROD_BRANCH: master
-    TAG_PREFIX: v
-    DEFAULT_BUMP: patch
     PR_LABEL: type:release
     PR_LABEL_COLOR: 0366d6
     PR_LABEL_DESC: Promover para Produção
 
 jobs:
-    release_and_promote:
+    open_or_update_pr:
         runs-on: ubuntu-latest
         steps:
             -   name: Checkout
                 uses: actions/checkout@v4
-                with:
-                    fetch-depth: 0
+                with: { fetch-depth: 0 }
 
             -   name: Buscar tags
                 run: git fetch --tags --force
 
-            -   name: Descobrir última tag
+            -   name: Última tag
                 id: last
                 run: |
                     set -euo pipefail
-                    last_tag=$(git tag --list "${TAG_PREFIX}[0-9]*" --sort=-v:refname | head -n1 || true)
-                    echo "last_tag=${last_tag}" >> "$GITHUB_OUTPUT"
-                    echo "Última tag: ${last_tag:-<nenhuma>}"
+                    last_tag=$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1 || true)
+                    echo "tag=${last_tag}" >> "$GITHUB_OUTPUT"
+                    echo "Última tag (rollback): ${last_tag:-<nenhuma>}"
 
-            -   name: Classificar bump semântico pelos commits
-                id: bump
-                run: |
-                    set -euo pipefail
-                    range=""
-                    if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
-                      range="${{ steps.last.outputs.last_tag }}..HEAD"
-                    fi
-                    commits=$(git log --no-merges --pretty=format:%B ${range} || true)
-                    bump="${DEFAULT_BUMP}"
-                    if echo "$commits" | grep -qiE 'BREAKING CHANGE|!:'; then
-                      bump="major"
-                    elif echo "$commits" | grep -qiE '^feat(\(.+\))?:'; then
-                      bump="minor"
-                    elif echo "$commits" | grep -qiE '^fix(\(.+\))?:|^chore|^refactor|^docs|^test|^ci|^build|^perf|^style'; then
-                      bump="patch"
-                    fi
-                    echo "bump=${bump}" >> "$GITHUB_OUTPUT"
-                    echo "Bump: ${bump}"
-
-            -   name: Calcular próxima versão
-                id: next
-                run: |
-                    set -euo pipefail
-                    parse() {
-                      ver="$1"
-                      ver="${ver#${TAG_PREFIX}}"
-                      IFS='.' read -r MA MI PA <<<"$ver"
-                      echo "$MA" "$MI" "$PA"
-                    }
-                    if [ -z "${{ steps.last.outputs.last_tag }}" ]; then
-                      MA=0; MI=1; PA=0
-                    else
-                      read MA MI PA < <(parse "${{ steps.last.outputs.last_tag }}")
-                      case "${{ steps.bump.outputs.bump }}" in
-                        major) MA=$((MA+1)); MI=0; PA=0;;
-                        minor) MI=$((MI+1)); PA=0;;
-                        patch|*) PA=$((PA+1));;
-                      esac
-                    fi
-                    next="${TAG_PREFIX}${MA}.${MI}.${PA}"
-                    echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
-                    echo "Próxima tag: ${next}"
-
-            -   name: Gerar changelog
+            -   name: Gerar changelog (preview)
                 id: changelog
                 run: |
                     set -euo pipefail
                     mkdir -p .artifacts
+                    # preview simples desde a última tag
                     range=""
-                    if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
-                      range="${{ steps.last.outputs.last_tag }}..HEAD"
+                    if [ -n "${{ steps.last.outputs.tag }}" ]; then
+                      range="${{ steps.last.outputs.tag }}..HEAD"
                     fi
-                    log=$(git log --no-merges --pretty=format:'%s (%h)' ${range} || true)
+                    git log --no-merges --pretty=format:'- %s (%h)' ${range} > .artifacts/changelog-pt.md || true
+                    if [ ! -s .artifacts/changelog-pt.md ]; then echo "_Sem mudanças listadas_" > .artifacts/changelog-pt.md; fi
+                    echo "path=.artifacts/changelog-pt.md" >> "$GITHUB_OUTPUT"
 
-                    sec() { echo "$log" | grep -iE "$1" || true; }
-                    FEAT=$(sec '^feat(\(.+\))?:')
-                    FIX=$(sec '^fix(\(.+\))?:')
-                    DOCS=$(sec '^docs(\(.+\))?:')
-                    TESTS=$(sec '^test(\(.+\))?:')
-                    CI=$(sec '^ci(\(.+\))?:|^build(\(.+\))?:')
-                    REFACTOR=$(sec '^refactor(\(.+\))?:')
-                    PERF=$(sec '^perf(\(.+\))?:')
-                    STYLE=$(sec '^style(\(.+\))?:')
-
-                    OTHERS=$(echo "$log" | grep -viE '^feat(\(.+\))?:|^fix(\(.+\))?:|^docs(\(.+\))?:|^test(\(.+\))?:|^ci(\(.+\))?:|^build(\(.+\))?:|^refactor(\(.+\))?:|^perf(\(.+\))?:|^style(\(.+\))?:' || true)
-
-                    {
-                      echo "## Changelog — ${{ steps.next.outputs.next_tag }}"
-                      echo ""
-                      if [ -n "$FEAT" ]; then echo "### Novidades"; echo "$FEAT" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$FIX" ]; then echo "### Correções"; echo "$FIX" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$REFACTOR" ]; then echo "### Refatorações"; echo "$REFACTOR" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$PERF" ]; then echo "### Performance"; echo "$PERF" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$DOCS" ]; then echo "### Documentação"; echo "$DOCS" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$TESTS" ]; then echo "### Testes"; echo "$TESTS" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$CI" ]; then echo "### CI/Build"; echo "$CI" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$STYLE" ]; then echo "### Estilo"; echo "$STYLE" | sed 's/^/- /'; echo ""; fi
-                      if [ -n "$OTHERS" ]; then echo "### Outros"; echo "$OTHERS" | sed 's/^/- /'; echo ""; fi
-                    } > .artifacts/changelog-pt.md
-
-                    echo "changelog_path=.artifacts/changelog-pt.md" >> "$GITHUB_OUTPUT"
-
-            -   name: Configurar identidade Git
-                run: |
-                    git config --local user.name  "github-actions[bot]"
-                    git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-            -   name: Usar token para push
-                env:
-                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                run: |
-                    git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"
-
-            -   name: Criar tag e enviar
-                env:
-                    NEXT: ${{ steps.next.outputs.next_tag }}
-                run: |
-                    set -euo pipefail
-                    if git rev-parse -q --verify "refs/tags/${NEXT}" >/dev/null; then
-                      echo "Tag ${NEXT} já existe; pulando criação."
-                    else
-                      git tag -a "${NEXT}" -m "Release ${NEXT}"
-                      git push origin "${NEXT}"
-                    fi
-
-            -   name: Publicar Release
-                uses: softprops/action-gh-release@v2
-                with:
-                    tag_name: ${{ steps.next.outputs.next_tag }}
-                    name: Release ${{ steps.next.outputs.next_tag }}
-                    body_path: ${{ steps.changelog.outputs.changelog_path }}
-                    generate_release_notes: false
-                env:
-                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-            -   name: Garantir rótulo de release
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            -   name: Garantir rótulo
+                env: { GH_TOKEN: ${ { secrets.GITHUB_TOKEN } } }
                 run: |
                     set -euo pipefail
                     found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
@@ -167,35 +61,26 @@ jobs:
                       gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
                     fi
 
-
             -   name: Abrir/atualizar PR develop → ${{ env.PROD_BRANCH }}
-                id: pr
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                     BASE: ${{ env.PROD_BRANCH }}
                     HEAD: develop
-                    NEXT: ${{ steps.next.outputs.next_tag }}
-                    PREV: ${{ steps.last.outputs.last_tag }}
-                    CHANGELOG_PATH: ${{ steps.changelog.outputs.changelog_path }}
                 run: |
                     set -euo pipefail
-
-                    CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}" 2>/dev/null || echo "_Sem mudanças listadas_")"
-
+                    CHANGELOG_CONTENT="$(cat '${{ steps.changelog.outputs.path }}')"
                     {
                       echo "Promove \`develop\` → \`${BASE}\`"
                       echo
-                      echo "**Release:** **${NEXT}**  "
-                      echo "**Rollback sugerido:** **${PREV:-<nenhum>}**"
+                      echo "**Rollback sugerido:** **${{ steps.last.outputs.tag || '<nenhum>' }}**"
                       echo
                       echo "${CHANGELOG_CONTENT}"
                     } > .pr_body.md
 
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
-                    title="release(${BASE}): ${NEXT}"
+                    title="release(${BASE}): preview"
                     if [ -z "${num}" ]; then
                       gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
                     else
                       gh pr edit "${num}" --title "${title}" --body-file .pr_body.md
                     fi
-
