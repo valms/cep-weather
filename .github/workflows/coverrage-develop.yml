@@ -1,53 +1,121 @@
-name: Baseline de cobertura (develop)
+name: Atualizar baseline de cobertura (develop)
 
 on:
     push:
         branches: [ develop ]
+    workflow_dispatch:
 
 permissions:
     contents: write
 
+concurrency:
+    group: coverage-baseline
+    cancel-in-progress: true
+
 jobs:
     baseline:
         runs-on: ubuntu-latest
-        steps:
-            -   uses: actions/checkout@v4
-                with: { fetch-depth: 1 }
+        timeout-minutes: 15
 
-            -   uses: actions/setup-go@v5
-                with: { go-version: '1.22.x', cache: true }
+        steps:
+            -   name: Checkout do código
+                uses: actions/checkout@v4
+                with:
+                    fetch-depth: 0
+
+            -   name: Configurar Go
+                uses: actions/setup-go@v5
+                with:
+                    go-version-file: 'go.mod'
+                    cache: true
+                    cache-dependency-path: |
+                        go.sum
+                        go.mod
+
+            -   name: Cache dos testes
+                uses: actions/cache@v4
+                with:
+                    path: |
+                        ~/.cache/go-build
+                        ~/go/pkg/mod
+                    key: ${{ runner.os }}-go-test-${{ hashFiles('**/go.sum') }}
+                    restore-keys: |
+                        ${{ runner.os }}-go-test-
 
             -   name: Calcular cobertura
                 id: cov
                 run: |
                     set -euo pipefail
-                    ALL=$(go list ./...)
-                    PKGS=$(printf "%s\n" $ALL | grep -vE '(^|/)cmd($|/)' || true)
+
+                    ALL=$(go list ./... | grep -v "/vendor/")
+
+                    PKGS=$(printf "%s\n" $ALL | grep -vE '(^|/)(cmd|internal/mocks)($|/)' || true)
+
                     if [ -z "${PKGS// }" ]; then
-                      echo "pct=0.0%" >> "$GITHUB_OUTPUT"; exit 0
+                      echo "::warning::Nenhum pacote encontrado para teste de cobertura"
+                      echo "pct=0.0%" >> "$GITHUB_OUTPUT"
+                      exit 0
                     fi
+
                     COVERPKG=$(printf "%s\n" $PKGS | paste -sd, -)
-                    go test $PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=coverage.out
+
+                    timeout 10m go test $PKGS \
+                      -race \
+                      -covermode=atomic \
+                      -coverpkg="$COVERPKG" \
+                      -coverprofile=coverage.out \
+                      -json > test-report.json || {
+                        echo "::error::Falha na execução dos testes"
+                        exit 1
+                      }
+
                     PCT=$(go tool cover -func=coverage.out | awk '/^total:/{print $3}')
                     echo "pct=${PCT}" >> "$GITHUB_OUTPUT"
+                    echo "Cobertura total: ${PCT}"
 
-            -   name: Publicar/atualizar release coverage-baseline
+            -   name: Gerar relatório HTML
+                if: success()
+                run: |
+                    go tool cover -html=coverage.out -o coverage.html
+
+            -   name: Atualizar arquivo baseline
+                if: success()
                 env:
-                    GH_TOKEN: ${{ github.token }}
                     PCT: ${{ steps.cov.outputs.pct }}
                 run: |
                     set -euo pipefail
-                    tag="coverage-baseline"
-                    title="Coverage baseline"
-                    body="${PCT}"
 
-                    # garante que a tag exista no remoto (leve e forçada)
-                    git tag -f "$tag" || true
-                    git push -f origin "refs/tags/$tag" || true
+                    mkdir -p .github/reports
+                    BASELINE_FILE=".github/coverage-baseline.txt"
+                    REPORT_FILE=".github/reports/coverage-$(date +%Y%m%d).html"
 
-                    # cria ou atualiza a release com o valor no corpo
-                    if gh release view "$tag" >/dev/null 2>&1; then
-                      gh release edit "$tag" --notes "$body"
+                    echo "${PCT}" > "${BASELINE_FILE}.new"
+
+                    mv coverage.html "$REPORT_FILE"
+
+                    if ! cmp -s "${BASELINE_FILE}.new" "${BASELINE_FILE}" 2>/dev/null; then
+                      git config user.name "github-actions[bot]"
+                      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+                      mv "${BASELINE_FILE}.new" "${BASELINE_FILE}"
+
+                      git add "${BASELINE_FILE}" "$REPORT_FILE"
+                      git commit -m "chore(ci): atualiza baseline de cobertura para ${PCT} [skip ci]"
+                      git push
+
+                      echo "::notice::Baseline atualizada para ${PCT}"
                     else
-                      gh release create "$tag" --title "$title" --notes "$body"
+                      echo "::notice::Baseline mantida em ${PCT}"
+                      rm "${BASELINE_FILE}.new"
                     fi
+
+            -   name: Upload do relatório
+                if: always()
+                uses: actions/upload-artifact@v4
+                with:
+                    name: coverage-report
+                    path: |
+                        coverage.out
+                        coverage.html
+                        test-report.json
+                    retention-days: 14
