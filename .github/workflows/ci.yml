@@ -14,7 +14,7 @@ concurrency:
     cancel-in-progress: true
 
 env:
-    COVERAGE_MIN: '40'
+    COVERAGE_MIN: '80'
 
 permissions:
     contents: read

@@ -81,10 +81,9 @@ func TestWeatherOpsImpl_FetchCityFromCEP_HTTPErrorFromViaCEP(t *testing.T) {
 func TestWeatherOpsImpl_FetchCityFromCEP_NotFoundByEmptyCity(t *testing.T) {
 	// Arrange
 	viaCEPOkEmptyCity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 200 OK mas sem campo de cidade -> nosso código converte para 404
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			// intencionalmente vazio
+			// preguiça - bla bla bla algum tratamento
 		})
 	}))
 	defer viaCEPOkEmptyCity.Close()
@@ -112,7 +111,6 @@ func TestWeatherOpsImpl_FetchCityFromCEP_Success(t *testing.T) {
 	viaCEPSuccess := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		// retornamos as duas chaves caso seu ZipCodeResponse use "city" ou "localidade"
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"city":        "Fortaleza",
 			"localidade":  "Fortaleza",
@@ -206,7 +204,7 @@ func TestWeatherOpsImpl_FetchWeather_Success_URLEncodeAndKey(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"current": map[string]any{
-				"temp_c": 27.5, // casa exatamente com seu model.WeatherResponse
+				"temp_c": 27.5,
 			},
 		})
 	}))
