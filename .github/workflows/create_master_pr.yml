@@ -2,7 +2,7 @@ name: develop → prod
 
 on:
     push:
-        branches: [ 'develop' ]
+        branches: [ develop ]
     workflow_dispatch:
 
 concurrency:
@@ -23,7 +23,7 @@ env:
 jobs:
     open_or_update_pr:
         runs-on: ubuntu-latest
-        timeout-minutes: 10  # Previne execuções infinitas
+        timeout-minutes: 10
 
         outputs:
             pr_number: ${{ steps.create_pr.outputs.pr_number }}
@@ -31,10 +31,10 @@ jobs:
 
         steps:
             -   name: Checkout
-                uses: actions/checkout@v4
+                uses: actions/checkout@v5
                 with:
                     fetch-depth: 0
-                    ref: develop  # Garante checkout do develop
+                    ref: develop
 
             -   name: Buscar tags e branches
                 run: |
@@ -45,14 +45,12 @@ jobs:
                 id: check_diff
                 run: |
                     set -euo pipefail
-                    # develop atrás de master?
                     behind=$(git rev-list --count HEAD..origin/${PROD_BRANCH})
                     echo "behind_count=${behind}" >> "$GITHUB_OUTPUT"
                     if [ "$behind" -gt 0 ]; then
                       echo "::warning::Branch develop está $behind commits atrás de ${PROD_BRANCH}. Rebase recomendado."
                     fi
 
-                    # commits a promover?
                     ahead=$(git rev-list --count origin/${PROD_BRANCH}..HEAD)
                     echo "ahead_count=${ahead}" >> "$GITHUB_OUTPUT"
                     echo "Branch develop está $ahead commits à frente de ${PROD_BRANCH}"
@@ -90,7 +88,7 @@ jobs:
 
                     echo "path=.artifacts/changelog-pt.md" >> "$GITHUB_OUTPUT"
 
-            -   name: Garantir rótulo
+            -   name: Checar rotulo
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
@@ -132,7 +130,7 @@ jobs:
                     } > .pr_body.md
 
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
-                    title="release(${BASE}): preview changes"
+                    title="release(${BASE}): Release-Candidate"
                     if [ -z "${num}" ]; then
                       gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
                       num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
