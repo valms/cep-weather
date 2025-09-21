@@ -1,0 +1,147 @@
+name: Release -> production
+
+on:
+    push:
+        branches: [ 'develop' ]
+    workflow_dispatch: { }
+
+concurrency:
+    group: release-${{ github.ref_name }}
+    cancel-in-progress: false
+
+permissions:
+    contents: write
+    pull-requests: write
+    issues: write
+
+env:
+    PROD_BRANCH: production
+    TAG_PREFIX: v
+    DEFAULT_BUMP: patch
+    PR_LABEL: type:release
+    PR_LABEL_COLOR: 0366d6
+    PR_LABEL_DESC: "Promover para Produção"
+
+jobs:
+    release_and_promote:
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Checkout (full history + tags)
+                uses: actions/checkout@v4
+                with:
+                    fetch-depth: 0
+
+            -   name: Fetch tags
+                run: |
+                    git fetch --tags --force
+
+            -   name: Descobrir última tag
+                id: last
+                run: |
+                    set -euo pipefail
+                    last_tag=$(git tag --list "${TAG_PREFIX}[0-9]*" --sort=-v:refname | head -n1 || true)
+                    echo "last_tag=${last_tag}" >> "$GITHUB_OUTPUT"
+                    echo "Última tag: ${last_tag:-<nenhuma>}"
+
+            -   name: Determinar tipo de bump (semver) pelos commits
+                id: bump
+                run: |
+                    set -euo pipefail
+                    range=""
+                    if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
+                      range="${{ steps.last.outputs.last_tag }}..HEAD"
+                    else
+                      # primeiro release no repo
+                      range=""
+                    fi
+
+                    commits=$(git log --no-merges --pretty=format:%B ${range} || true)
+
+                    bump="${DEFAULT_BUMP}"
+                    # BREAKING CHANGE domina
+                    if echo "$commits" | grep -qiE 'BREAKING CHANGE|!:'; then
+                      bump="major"
+                    elif echo "$commits" | grep -qiE '^feat(\(.+\))?:'; then
+                      bump="minor"
+                    elif echo "$commits" | grep -qiE '^fix(\(.+\))?:|^chore|^refactor|^docs|^test|^ci|^build|^perf|^style'; then
+                      bump="patch"
+                    fi
+
+                    echo "bump=${bump}" >> "$GITHUB_OUTPUT"
+                    echo "Bump: ${bump}"
+
+            -   name: Calcular próxima versão
+                id: next
+                run: |
+                    set -euo pipefail
+
+                    parse() {
+                      ver="$1"
+                      ver="${ver#${TAG_PREFIX}}"
+                      IFS='.' read -r MA MI PA <<<"$ver"
+                      echo "$MA" "$MI" "$PA"
+                    }
+
+                    if [ -z "${{ steps.last.outputs.last_tag }}" ]; then
+                      MA=0; MI=1; PA=0   # começa em v0.1.0 para 1º release
+                    else
+                      read MA MI PA < <(parse "${{ steps.last.outputs.last_tag }}")
+                      case "${{ steps.bump.outputs.bump }}" in
+                        major) MA=$((MA+1)); MI=0; PA=0;;
+                        minor) MI=$((MI+1)); PA=0;;
+                        patch|*) PA=$((PA+1));;
+                      esac
+                    fi
+
+                    next="${TAG_PREFIX}${MA}.${MI}.${PA}"
+                    echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
+                    echo "Próxima tag: ${next}"
+
+            -   name: Criar tag e push
+                env:
+                    NEXT: ${{ steps.next.outputs.next_tag }}
+                run: |
+                    set -euo pipefail
+                    if git rev-parse -q --verify "refs/tags/${NEXT}" >/dev/null; then
+                      echo "Tag ${NEXT} já existe; pulando criação."
+                    else
+                      git tag -a "${NEXT}" -m "Release ${NEXT}"
+                      git push origin "${NEXT}"
+                    fi
+
+            -   name: Criar/atualizar Release
+                uses: softprops/action-gh-release@v2
+                with:
+                    tag_name: ${{ steps.next.outputs.next_tag }}
+                    name: Release ${{ steps.next.outputs.next_tag }}
+                    generate_release_notes: true
+                env:
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            -   name: Garantir label de release
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                run: |
+                    set -euo pipefail
+                    found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
+                    if [ "${found}" != "${PR_LABEL}" ]; then
+                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
+                    fi
+
+            -   name: Abrir / atualizar PR develop → ${{ env.PROD_BRANCH }}
+                id: pr
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    BASE: ${{ env.PROD_BRANCH }}
+                    HEAD: develop
+                run: |
+                    set -euo pipefail
+                    # Se já houver PR aberto com esse head/base, reutiliza
+                    num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
+                    title="release(${BASE}): ${{ steps.next.outputs.next_tag }}"
+                    body="Promove \`${HEAD}\` → \`${BASE}\`\n\nRelease: **${{ steps.next.outputs.next_tag }}**"
+                    if [ -z "${num}" ]; then
+                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body "${body}" --label "${PR_LABEL}"
+                    else
+                      gh pr edit "${num}" --title "${title}" --body "${body}"
+                    fi
