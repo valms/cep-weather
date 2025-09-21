@@ -1,0 +1,327 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>http: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">github.com/valms/cep-weather/http/weather_handler.go (100.0%)</option>
+				
+				<option value="file1">github.com/valms/cep-weather/internal/weather.go (100.0%)</option>
+				
+				<option value="file2">github.com/valms/cep-weather/model/weather.go (100.0%)</option>
+				
+				<option value="file3">github.com/valms/cep-weather/router/handlers.go (100.0%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">no coverage</span>
+				<span class="cov1">low coverage</span>
+				<span class="cov2">*</span>
+				<span class="cov3">*</span>
+				<span class="cov4">*</span>
+				<span class="cov5">*</span>
+				<span class="cov6">*</span>
+				<span class="cov7">*</span>
+				<span class="cov8">*</span>
+				<span class="cov9">*</span>
+				<span class="cov10">high coverage</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package http
+
+import (
+        "encoding/json"
+        "net/http"
+
+        "github.com/valms/cep-weather/internal"
+        "github.com/valms/cep-weather/model"
+)
+
+// HandleRequest is the main HTTP handler for the CEP weather API.
+// It processes the incoming request, fetches the city and weather data, and returns the response.
+func HandleRequest(w http.ResponseWriter, r *http.Request) <span class="cov10" title="3">{
+        cep := r.URL.Query().Get("cep")
+
+        impl := internal.NewWeatherOpsImpl(cep)
+
+        city, err, status := impl.FetchCityFromCEP()
+
+        if err != nil </span><span class="cov1" title="1">{
+                http.Error(w, err.Error(), status)
+                return
+        }</span>
+
+        <span class="cov6" title="2">temperature, err, status := impl.FetchWeather(city)
+
+        if err != nil </span><span class="cov1" title="1">{
+                http.Error(w, err.Error(), status)
+                return
+        }</span>
+
+        <span class="cov1" title="1">tempResponse := model.TemperatureData{
+                Celsius:    model.Float64Marshal(temperature),
+                Fahrenheit: model.Float64Marshal(temperature*1.8 + 32),
+                Kelvin:     model.Float64Marshal(temperature + 273),
+        }
+
+        w.Header().Set("Content-Type", "application/json")
+        json.NewEncoder(w).Encode(tempResponse)</span>
+}
+</pre>
+		
+		<pre class="file" id="file1" style="display: none">package internal
+
+import (
+        "errors"
+        "fmt"
+        "net/http"
+        "net/url"
+        "os"
+        "regexp"
+
+        "github.com/valms/cep-weather/model"
+        "github.com/valms/cep-weather/router"
+)
+
+type WeatherOps interface {
+        FetchCityFromCEP() (string, error, int)
+        FetchWeather(city string) (float64, error, int)
+}
+
+type getenvFn func(string) string
+
+type WeatherOpsImpl struct {
+        cep         string
+        viaCEPBase  string
+        weatherBase string
+        getenv      getenvFn
+}
+
+func NewWeatherOpsImpl(cep string) *WeatherOpsImpl <span class="cov9" title="10">{
+        return &amp;WeatherOpsImpl{
+                cep:         cep,
+                viaCEPBase:  "https://viacep.com.br",
+                weatherBase: "https://api.weatherapi.com",
+                getenv:      os.Getenv,
+        }
+}</span>
+
+func (w *WeatherOpsImpl) WithBases(viaCEPBase, weatherBase string) *WeatherOpsImpl <span class="cov7" title="6">{
+        w.viaCEPBase, w.weatherBase = viaCEPBase, weatherBase
+        return w
+}</span>
+
+func (w *WeatherOpsImpl) WithGetenv(f getenvFn) *WeatherOpsImpl <span class="cov5" title="4">{
+        w.getenv = f
+        return w
+}</span>
+
+var _ WeatherOps = (*WeatherOpsImpl)(nil)
+
+// IsValidZipCode checks if the given zipCode is a valid 8-digit number.
+func isValidZipCode(zipCode string) bool <span class="cov10" title="13">{
+        return regexp.MustCompile(`^\d{8}$`).MatchString(zipCode)
+}</span>
+
+// FetchCityFromCEP retrieves the city name for a given CEP (Brazilian postal code).
+// It returns the city name, an error if any occurred, and an HTTP status code.
+func (w *WeatherOpsImpl) FetchCityFromCEP() (string, error, int) <span class="cov7" title="7">{
+        if !isValidZipCode(w.cep) </span><span class="cov3" title="2">{
+                return "", errors.New("invalid zipcode"), http.StatusUnprocessableEntity
+        }</span>
+
+        <span class="cov6" title="5">uri := fmt.Sprintf("%s/ws/%s/json", w.viaCEPBase, w.cep)
+        apiResponse, err, status := router.MakeHTTPRequest[model.ZipCodeResponse](uri, http.MethodGet)
+        if err != nil </span><span class="cov1" title="1">{
+                return "", err, status
+        }</span>
+
+        <span class="cov5" title="4">if apiResponse.City == "" || status == http.StatusNotFound </span><span class="cov1" title="1">{
+                return "", errors.New("can not find zipcode"), http.StatusNotFound
+        }</span>
+
+        <span class="cov4" title="3">return apiResponse.City, nil, status</span>
+}
+
+// FetchWeather retrieves the current temperature for a given city.
+// It returns the temperature in Celsius, an error if any occurred, and an HTTP status code.
+func (w *WeatherOpsImpl) FetchWeather(city string) (float64, error, int) <span class="cov6" title="5">{
+        apiKey := w.getenv("API_KEY")
+
+        if apiKey == "" </span><span class="cov1" title="1">{
+                return 0, errors.New("no API key set"), http.StatusBadRequest
+        }</span>
+
+        <span class="cov5" title="4">encodedCity := url.QueryEscape(city)
+        uri := fmt.Sprintf("%s/v1/current.json?key=%s&amp;q=%s&amp;lang=pt", w.weatherBase, apiKey, encodedCity)
+
+        apiResponse, err, status := router.MakeHTTPRequest[model.WeatherResponse](uri, http.MethodGet)
+        if err != nil </span><span class="cov3" title="2">{
+                return 0, err, status
+        }</span>
+
+        <span class="cov3" title="2">return apiResponse.Current.TemperatureCelsius, nil, status</span>
+}
+</pre>
+		
+		<pre class="file" id="file2" style="display: none">package model
+
+import "strconv"
+
+// WeatherResponse represents the response from a weather API.
+// It contains the current temperature in Celsius.
+type WeatherResponse struct {
+        Current struct {
+                TemperatureCelsius float64 `json:"temp_c"`
+        } `json:"current"`
+}
+
+// TemperatureData represents temperature information in different scales.
+// It uses Float64Marshal for custom JSON marshaling of float64 values.
+type TemperatureData struct {
+        Celsius    Float64Marshal `json:"temp_C"`
+        Fahrenheit Float64Marshal `json:"temp_F"`
+        Kelvin     Float64Marshal `json:"temp_K"`
+}
+
+// Float64Marshal is a custom type for float64 values that implements
+// custom JSON marshaling to avoid scientific notation.
+type Float64Marshal float64
+
+// MarshalJSON implements the json.Marshaler interface for Float64Marshal.
+// It converts the float64 value to a string without scientific notation.
+func (f Float64Marshal) MarshalJSON() ([]byte, error) <span class="cov10" title="6">{
+        // Convert the float64 value to a string with full precision
+        s := strconv.FormatFloat(float64(f), 'f', -1, 64)
+        return []byte(s), nil
+}</span>
+</pre>
+		
+		<pre class="file" id="file3" style="display: none">package router
+
+import (
+        "encoding/json"
+        "fmt"
+        "net/http"
+)
+
+// MakeHTTPRequest performs an HTTP request and unmarshals the response into the specified type T.
+// It returns the unmarshaled response, an error if any occurred, and an HTTP status code.
+func MakeHTTPRequest[T any](uri string, method string) (T, error, int) <span class="cov10" title="14">{
+        var result T
+
+        req, err := http.NewRequest(method, uri, nil)
+
+        if err != nil </span><span class="cov1" title="1">{
+                return result, fmt.Errorf("error creating request: %w", err), http.StatusInternalServerError
+        }</span>
+
+        <span class="cov9" title="13">client := &amp;http.Client{}
+        resp, err := client.Do(req)
+
+        if err != nil </span><span class="cov1" title="1">{
+                return result, fmt.Errorf("error sending request: %w", err), http.StatusInternalServerError
+        }</span>
+        <span class="cov9" title="12">defer resp.Body.Close()
+
+        if resp.StatusCode != http.StatusOK </span><span class="cov5" title="4">{
+                return result, fmt.Errorf("unexpected status code: %d", resp.StatusCode), resp.StatusCode
+        }</span>
+
+        <span class="cov8" title="8">err = json.NewDecoder(resp.Body).Decode(&amp;result)
+
+        if err != nil </span><span class="cov1" title="1">{
+                return result, fmt.Errorf("error parsing response: %w", err), http.StatusInternalServerError
+        }</span>
+
+        <span class="cov7" title="7">return result, nil, http.StatusOK</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
