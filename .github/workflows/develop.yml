@@ -74,17 +74,14 @@ jobs:
                         --label "${PR_LABEL}"
                       pr_number=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
                     fi
-
                     pr_data=$(gh pr view "${pr_number}" --json headRefOid,baseRefOid)
                     head_sha=$(echo "${pr_data}" | jq -r .headRefOid)
                     base_sha=$(echo "${pr_data}" | jq -r .baseRefOid)
-
                     {
                       echo "pr_number=${pr_number}"
                       echo "head_sha=${head_sha}"
                       echo "base_sha=${base_sha}"
                     } >> "$GITHUB_OUTPUT"
-
                     echo "PR #${pr_number} | head=${head_sha} base=${base_sha}"
 
             -   name: Export job outputs
@@ -134,19 +131,16 @@ jobs:
                 run: |
                     all_packages=$(go list ./...)
                     test_packages=$(echo "${all_packages}" | grep -vE '(^|/)cmd($|/)' || true)
-
                     if [ -z "${test_packages// }" ]; then
                       echo "pct=0.0%" >> "$GITHUB_OUTPUT"
                       exit 0
                     fi
-
                     coverpkg=$(echo "${test_packages}" | paste -sd,)
                     go test ${test_packages} \
                       -race \
                       -covermode=atomic \
                       -coverpkg="${coverpkg}" \
                       -coverprofile=coverage.out
-
                     coverage_pct=$(go tool cover -func=coverage.out | awk '/^total:/{print $3}')
                     echo "pct=${coverage_pct}" >> "$GITHUB_OUTPUT"
                     echo "Feature(head): ${coverage_pct}"
@@ -159,32 +153,27 @@ jobs:
             contents: read
             pull-requests: write
             issues: write
-
-        env:
-            BASE_PCT: ${{ needs.ci.outputs.base_pct }}
-            HEAD_PCT: ${{ needs.ci.outputs.head_pct }}
-            MIN_COVERAGE: ${{ env.COVERAGE_MIN }}
-
         steps:
             -   name: Comment on PR
                 if: needs.pr.outputs.pr_number != ''
                 uses: actions/github-script@v7
+                env:
+                    BASE_PCT: ${{ needs.ci.outputs.base_pct }}
+                    HEAD_PCT: ${{ needs.ci.outputs.head_pct }}
+                    MIN_COVERAGE: ${{ vars.COVERAGE_MIN || '90' }}
                 with:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const issueNumber = Number('${{ needs.pr.outputs.pr_number }}');
                         const baseCoverage = '${{ env.BASE_PCT }}';
                         const headCoverage = '${{ env.HEAD_PCT }}';
-
                         const base = Number(baseCoverage.replace('%', ''));
                         const head = Number(headCoverage.replace('%', ''));
                         const delta = (head - base).toFixed(1);
-
                         const getEmoji = () => {
                           if (head === 0) return '⚪';
                           return delta < 0 ? '🔴' : '🟢';
                         };
-
                         const body = [
                           '<!-- coverage-gate -->',
                           `### ${getEmoji()} Coverage Report`,
@@ -192,18 +181,15 @@ jobs:
                           `- Base (develop): **${baseCoverage}**`,
                           `- Change: **${delta}%**`
                         ].join('\n');
-
                         const {owner, repo} = context.repo;
                         const {data: comments} = await github.rest.issues.listComments({
                           owner,
                           repo,
                           issue_number: issueNumber
                         });
-
                         const existingComment = comments.find(
                           c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-gate -->')
                         );
-
                         if (existingComment) {
                           await github.rest.issues.updateComment({
                             owner,
@@ -221,19 +207,18 @@ jobs:
                         }
 
             -   name: Validate coverage
+                env:
+                    BASE_PCT: ${{ needs.ci.outputs.base_pct }}
+                    HEAD_PCT: ${{ needs.ci.outputs.head_pct }}
+                    MIN_COVERAGE: ${{ vars.COVERAGE_MIN || '90' }}
                 run: |
                     set -euo pipefail
-
                     base=${BASE_PCT%\%}
                     head=${HEAD_PCT%\%}
                     min=${MIN_COVERAGE}
-
                     echo "Coverage: BASE=${BASE_PCT} | HEAD=${HEAD_PCT} | MIN=${min}%"
-
                     delta=$(awk -v h="$head" -v b="$base" 'BEGIN{printf "%.1f", h-b}')
-
                     failed=0
-
                     if [ "$min" != "0" ]; then
                       head_floor=${head%.*}
                       if (( head_floor < min )); then
@@ -241,11 +226,9 @@ jobs:
                         failed=1
                       fi
                     fi
-
                     if awk -v d="$delta" 'BEGIN{exit !(d<0)}'; then
                       echo "::error title=Coverage regression::Change: ${delta}% (current ${HEAD_PCT} < base ${BASE_PCT})"
                       failed=1
                     fi
-
                     echo "Coverage change vs develop: ${delta}%"
                     exit $failed
