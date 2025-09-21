@@ -262,37 +262,44 @@ jobs:
                       echo "Repositório ${{ env.REPO_NAME }} já existe."
                     fi
 
-            -   name: Build e push da imagem
+            -   name: Build e push da imagem (SHA e Versão)
                 env:
                     IMG_SHA: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+                    IMG_VER: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ needs.release.outputs.next_tag }}
                 run: |
-                    docker build -t "${IMG_SHA}" .
+                    docker build -t "${IMG_SHA}" -t "${IMG_VER}" .
                     docker push "${IMG_SHA}"
+                    docker push "${IMG_VER}"
 
-            -   name: Deploy no Cloud Run
+            -   name: Deploy no Cloud Run (tag da versão)
                 id: deploy
-                uses: google-github-actions/deploy-cloudrun@v2
+                uses: google-github-actions/deploy-cloudrun@v3
                 with:
                     service: ${{ env.SERVICE_NAME }}
                     region: ${{ env.REGION }}
-                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ needs.release.outputs.next_tag }}
                     env_vars: |
                         API_KEY=${{ env.API_KEY }}
+                        VERSION=${{ needs.release.outputs.next_tag }}
                     flags: '--allow-unauthenticated'
 
-            -   name: Limpar imagens antigas (manter 5)
+            -   name: Limpar imagens antigas
                 env:
                     REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}
                     SVC: ${{ env.SERVICE_NAME }}
                 run: |
                     set -euo pipefail
+                    # Lista: IMAGE  DIGEST  TAGS
                     gcloud artifacts docker images list "${REPO_PATH}" \
-                      --format="get(IMAGE)" \
+                      --format="get(IMAGE,DIGEST,TAGS)" \
                       --include-tags \
                       --sort-by=~UPDATE_TIME | \
-                    awk -v svc="$SVC" -F ':' '$1 ~ "/"svc"$"' | \
+                    awk -F'\t' -v svc="$SVC" '$1 ~ "/"svc"$"' | \
+                    awk -F'\t' '!($3 ~ /(^|,)\s*v[0-9]+\.[0-9]+\.[0-9]+(\s|,|$)/)' | \
                     tail -n +6 | \
-                    xargs -r -I {} gcloud artifacts docker images delete "{}" --quiet --delete-tags
+                    while IFS=$'\t' read -r image digest tags; do
+                      gcloud artifacts docker images delete "${image}@${digest}" --quiet --delete-tags || true
+                    done
 
             -   name: Exibir URL do serviço
                 run: echo ${{ steps.deploy.outputs.url }}
