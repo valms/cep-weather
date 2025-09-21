@@ -14,7 +14,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             -   name: Checkout (develop)
-                uses: actions/checkout@v4
+                uses: actions/checkout@v5
                 with: { fetch-depth: 0 }
 
             -   name: Configurar Go
@@ -43,19 +43,14 @@ jobs:
 
             -   name: Publicar baseline de cobertura (repo variable)
                 env:
-                    ACTIONS_VAR_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }}  # opcional (PAT)
-                    GITHUB_TOKEN: ${{ github.token }}                    # fallback
+                    GH_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }} # PAT com Actions: Read and write
                 run: |
                     set -euo pipefail
 
-                    GH_TOKEN="${ACTIONS_VAR_TOKEN:-$GITHUB_TOKEN}"
                     if [ -z "${GH_TOKEN:-}" ]; then
-                      echo "::error title=Token ausente::Defina ACTIONS_VAR_TOKEN (PAT com Actions: Read and write) ou garanta permissions.actions=write para usar o GITHUB_TOKEN."
+                      echo "::error title=Token ausente::Defina o secret ACTIONS_VAR_TOKEN (Fine-grained PAT com Actions: Read and write)."
                       exit 1
                     fi
-
-                    echo "$GH_TOKEN" | gh auth login --with-token >/dev/null 2>&1 || true
-                    gh auth status || true
 
                     NEW="$(cat .artifacts/coverage_pct.txt)"
                     echo "Atualizando COVERAGE_BASELINE para: ${NEW}"
@@ -63,7 +58,35 @@ jobs:
                     OWNER="${{ github.repository_owner }}"
                     REPO="${{ github.event.repository.name }}"
 
-                    gh api -X PATCH "repos/${OWNER}/${REPO}/actions/variables/COVERAGE_BASELINE" \
-                      -f value="${NEW}" \
-                    || gh api -X POST "repos/${OWNER}/${REPO}/actions/variables" \
-                      -f name='COVERAGE_BASELINE' -f value="${NEW}"
+                    # Tenta PATCH; se 404/403, tenta POST; se ainda falhar, mostra o corpo do erro
+                    set +e
+                    RESP_PATCH=$(curl -sS -w "%{http_code}" -o /tmp/resp.json \
+                      -X PATCH \
+                      -H "Authorization: Bearer ${GH_TOKEN}" \
+                      -H "Accept: application/vnd.github+json" \
+                      https://api.github.com/repos/${OWNER}/${REPO}/actions/variables/COVERAGE_BASELINE \
+                      -d "{\"name\":\"COVERAGE_BASELINE\",\"value\":\"${NEW}\"}")
+                    set -e
+
+                    if [ "${RESP_PATCH}" = "200" ]; then
+                      echo "Variável atualizada (PATCH)."
+                      exit 0
+                    fi
+
+                    if [ "${RESP_PATCH}" = "404" ] || [ "${RESP_PATCH}" = "403" ]; then
+                      set +e
+                      RESP_POST=$(curl -sS -w "%{http_code}" -o /tmp/resp.json \
+                        -X POST \
+                        -H "Authorization: Bearer ${GH_TOKEN}" \
+                        -H "Accept: application/vnd.github+json" \
+                        https://api.github.com/repos/${OWNER}/${REPO}/actions/variables \
+                        -d "{\"name\":\"COVERAGE_BASELINE\",\"value\":\"${NEW}\"}")
+                      set -e
+                      if [ "${RESP_POST}" = "201" ]; then
+                        echo "Variável criada (POST)."
+                        exit 0
+                      fi
+                    fi
+
+                    echo "::error title=Falha ao atualizar variável::$(cat /tmp/resp.json)"
+                    exit 1
