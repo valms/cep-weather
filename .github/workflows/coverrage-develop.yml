@@ -5,42 +5,31 @@ on:
 
 jobs:
     baseline:
-        name: Atualizar Cobertura padrao do projeto
         runs-on: ubuntu-latest
         steps:
             -   uses: actions/checkout@v4
             -   uses: actions/setup-go@v5
                 with: { go-version: 1.22.x }
 
-            -   name: Cobertura
+            -   name: Cobertura (exclui cmd/)
                 id: cov
                 run: |
                     set -euo pipefail
                     ALL=$(go list ./...)
                     PKGS=$(printf "%s\n" $ALL | grep -vE '(^|/)cmd($|/)' || true)
-                    if [ -z "${PKGS// }" ]; then
-                      echo "pct=0.0%" >> "$GITHUB_OUTPUT"; exit 0
-                    fi
+                    if [ -z "${PKGS// }" ]; then echo "pct=0.0%"; echo "pct=0.0%" >>"$GITHUB_OUTPUT"; exit 0; fi
                     COVERPKG=$(printf "%s\n" $PKGS | paste -sd, -)
                     go test $PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=coverage.out
                     PCT=$(go tool cover -func=coverage.out | awk '/^total:/{print $3}')
                     echo "pct=${PCT}" >> "$GITHUB_OUTPUT"
 
-            -   name: Atualizar repo variable COVERAGE_BASELINE
+            -   name: Publicar baseline na release fixa
+                uses: softprops/action-gh-release@v2
+                with:
+                    tag_name: coverage-baseline
+                    name: Coverage Baseline
+                    body: ${{ steps.cov.outputs.pct }}
+                    make_latest: false
+                    prerelease: true
                 env:
-                    GH_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }}
-                run: |
-                    set -euo pipefail
-                    OWNER="${{ github.repository_owner }}"
-                    REPO="${{ github.event.repository.name }}"
-                    NEW="${{ steps.cov.outputs.pct }}"
-                    auth="Authorization: token $GH_TOKEN"
-                    # PATCH (atualiza) ou POST (cria)
-                    curl -fsS -X PATCH \
-                      -H "$auth" -H "Accept: application/vnd.github+json" \
-                      "https://api.github.com/repos/${OWNER}/${REPO}/actions/variables/COVERAGE_BASELINE" \
-                      -d "{\"name\":\"COVERAGE_BASELINE\",\"value\":\"${NEW}\"}" \
-                    || curl -fsS -X POST \
-                      -H "$auth" -H "Accept: application/vnd.github+json" \
-                      "https://api.github.com/repos/${OWNER}/${REPO}/actions/variables" \
-                      -d "{\"name\":\"COVERAGE_BASELINE\",\"value\":\"${NEW}\"}"
+                    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
