@@ -89,7 +89,7 @@ jobs:
     ci:
         name: Testes & Cobertura
         needs: pr
-        if: ${{ needs.pr.outputs.pr_number != '' }}   # só roda se abriu/achou PR
+        if: ${{ needs.pr.outputs.pr_number != '' }}
         uses: ./.github/workflows/ci.yml
         permissions:
             contents: read
