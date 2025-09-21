@@ -30,6 +30,7 @@ jobs:
         outputs:
             next_tag: ${{ steps.next.outputs.next_tag }}
             changelog_path: ${{ steps.changelog.outputs.path }}
+            no_changes: ${{ steps.range.outputs.no_changes }}
 
         steps:
             -   name: Checkout do código
@@ -51,42 +52,91 @@ jobs:
                     echo "last_tag=${last_tag}" >> "$GITHUB_OUTPUT"
                     echo "::notice::Última tag encontrada: ${last_tag:-<nenhuma>}"
 
-            -   name: Detectar tipo de bump
-                id: bump
+            -   name: Checar se há mudanças desde a última tag
+                id: range
                 run: |
                     set -euo pipefail
-                    range=""
                     if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
-                      range="${{ steps.last.outputs.last_tag }}..HEAD"
+                      revs=$(git rev-list "${{ steps.last.outputs.last_tag }}..HEAD" | wc -l | tr -d ' ')
+                    else
+                      revs=$(git rev-list HEAD | wc -l | tr -d ' ')
+                    fi
+                    no_changes=$([ "$revs" -eq 0 ] && echo "true" || echo "false")
+                    echo "no_changes=${no_changes}" >> "$GITHUB_OUTPUT"
+                    if [ "$no_changes" = "true" ]; then
+                      echo "::notice::Nenhuma mudança desde a última tag — pulando criação de release."
                     fi
 
-                    commits=$(git log --no-merges --pretty=format:%B ${range} || true)
-
-                    # Determina o tipo de bump baseado nos commits
-                    bump="${DEFAULT_BUMP}"
-                    if echo "$commits" | grep -qiE 'BREAKING CHANGE|!:'; then
-                      bump="major"
-                    elif echo "$commits" | grep -qiE '^feat(\(.+\))?:'; then
-                      bump="minor"
-                    elif echo "$commits" | grep -qiE '^(fix|chore|refactor|docs|test|ci|build|perf|style)(\(.+\))?:'; then
-                      bump="patch"
+            -   name: Descobrir bump
+                id: bump
+                if: steps.range.outputs.no_changes != 'true'
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    BASE_BRANCH: master
+                    MAJOR_LABELS: 'semver:major,type:breaking,breaking-change'
+                    MINOR_LABELS: 'semver:minor,type:feature,feature,enhancement'
+                    PATCH_LABELS: 'semver:patch,type:fix,bug,docs,chore,refactor,ci,build,perf,style'
+                    EXCLUDE_LABELS: 'no-release,skip-changelog'
+                run: |
+                    set -euo pipefail
+                    last="${{ steps.last.outputs.last_tag }}"
+                    if [ -n "$last" ]; then
+                      since="$(git log -1 --format=%cI "$last")"
+                      in_range="$(git rev-list "${last}..HEAD" 2>/dev/null || true)"
+                    else
+                      since="1970-01-01T00:00:00Z"
+                      in_range="$(git rev-list HEAD 2>/dev/null || true)"
                     fi
 
+                    prs_json="$(gh pr list \
+                      --base "$BASE_BRANCH" \
+                      --state merged \
+                      --search "merged:>=$since" \
+                      --json number,title,labels,mergeCommit \
+                      --limit 200)"
+
+                    bump="none"
+                    IFS=',' read -ra major_arr <<< "${MAJOR_LABELS}"
+                    IFS=',' read -ra minor_arr <<< "${MINOR_LABELS}"
+                    IFS=',' read -ra patch_arr <<< "${PATCH_LABELS}"
+                    IFS=',' read -ra excl_arr  <<< "${EXCLUDE_LABELS}"
+
+                    echo "$prs_json" | jq -r '.[] | "\(.number)|\(.mergeCommit.oid // "")|\([.labels[].name] | join(","))"' \
+                    | while IFS='|' read -r num sha labels; do
+                        [ -n "$sha" ] || continue
+                        if ! grep -q "^$sha$" <<<"$in_range"; then
+                          continue
+                        fi
+                        for ex in "${excl_arr[@]}"; do
+                          [[ -n "$ex" && ",$labels," == *",$ex,"* ]] && continue 2
+                        done
+                        if [ "$bump" != "major" ]; then
+                          for l in "${major_arr[@]}"; do
+                            [[ -n "$l" && ",$labels," == *",$l,"* ]] && { bump="major"; break; }
+                          done
+                        fi
+                        if [ "$bump" = "none" ] || [ "$bump" = "patch" ]; then
+                          for l in "${minor_arr[@]}"; do
+                            [[ -n "$l" && ",$labels," == *",$l,"* ]] && { bump="minor"; break; }
+                          done
+                        fi
+                        if [ "$bump" = "none" ]; then
+                          for l in "${patch_arr[@]}"; do
+                            [[ -n "$l" && ",$labels," == *",$l,"* ]] && { bump="patch"; break; }
+                          done
+                        fi
+                      done
+
+                    [ "$bump" = "none" ] && bump="${DEFAULT_BUMP}"
                     echo "bump=${bump}" >> "$GITHUB_OUTPUT"
-                    echo "::notice::Tipo de bump detectado: ${bump}"
+                    echo "::notice::Bump (via PRs) = ${bump}"
 
             -   name: Calcular próxima versão
                 id: next
+                if: steps.range.outputs.no_changes != 'true'
                 run: |
                     set -euo pipefail
-
-                    parse() {
-                      ver="$1"
-                      ver="${ver#${TAG_PREFIX}}"
-                      IFS='.' read -r MA MI PA <<<"$ver"
-                      echo "$MA" "$MI" "$PA"
-                    }
-
+                    parse() { ver="$1"; ver="${ver#${TAG_PREFIX}}"; IFS='.' read -r MA MI PA <<<"$ver"; echo "$MA" "$MI" "$PA"; }
                     if [ -z "${{ steps.last.outputs.last_tag }}" ]; then
                       MA=0; MI=1; PA=0
                     else
@@ -97,29 +147,26 @@ jobs:
                         patch|*) PA=$((PA+1));;
                       esac
                     fi
-
                     next="${TAG_PREFIX}${MA}.${MI}.${PA}"
                     echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
                     echo "::notice::Próxima versão calculada: ${next}"
 
             -   name: Gerar changelog
                 id: changelog
+                if: steps.range.outputs.no_changes != 'true'
                 run: |
                     set -euo pipefail
                     mkdir -p .artifacts
-
                     range=""
                     if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
                       range="${{ steps.last.outputs.last_tag }}..HEAD"
                     fi
-
                     {
                       echo "# Changelog"
                       echo
                       echo "## Mudanças nesta versão"
                       echo
                       if [ -n "$range" ]; then
-                        # Agrupa commits por tipo
                         echo "### ⚠️ Alterações que quebram compatibilidade"
                         git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E 'BREAKING CHANGE|!:' || echo "_Nenhuma_"
                         echo
@@ -135,10 +182,10 @@ jobs:
                         echo "_Release inicial_"
                       fi
                     } > .artifacts/changelog.md
-
                     echo "path=.artifacts/changelog.md" >> "$GITHUB_OUTPUT"
 
             -   name: Criar e enviar tag
+                if: steps.range.outputs.no_changes != 'true'
                 env:
                     NEXT: ${{ steps.next.outputs.next_tag }}
                 run: |
@@ -154,11 +201,12 @@ jobs:
                     fi
 
             -   name: Publicar Release
+                if: steps.range.outputs.no_changes != 'true'
                 uses: softprops/action-gh-release@v2
                 with:
                     tag_name: ${{ steps.next.outputs.next_tag }}
                     name: Release ${{ steps.next.outputs.next_tag }}
-                    body_path: ${{ steps.changelog.outputs.changelog_path || steps.changelog.outputs.path }}
+                    body_path: ${{ steps.changelog.outputs.path }}
                     generate_release_notes: false
                     draft: false
                     prerelease: false
@@ -166,6 +214,7 @@ jobs:
                     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
             -   name: Publicar artefatos (changelog)
+                if: steps.range.outputs.no_changes != 'true'
                 uses: actions/upload-artifact@v4
                 with:
                     name: release-artifacts
@@ -176,6 +225,7 @@ jobs:
         name: Deploy no Google Cloud
         runs-on: ubuntu-latest
         needs: release
+        if: needs.release.outputs.no_changes != 'true'
         timeout-minutes: 20
         environment: production
 
@@ -201,21 +251,23 @@ jobs:
 
             -   name: Garantir repositório no Artifact Registry
                 run: |
-                    if ! gcloud artifacts repositories describe ${{ env.SERVICE_NAME }} \
+                    if ! gcloud artifacts repositories describe ${{ env.REPO_NAME }} \
                         --location=${{ env.REGION }} \
                         --project=${{ env.PROJECT_ID }} > /dev/null 2>&1; then
-                      gcloud artifacts repositories create ${{ env.SERVICE_NAME }} \
+                      gcloud artifacts repositories create ${{ env.REPO_NAME }} \
                         --repository-format=docker \
                         --location=${{ env.REGION }} \
                         --project=${{ env.PROJECT_ID }}
                     else
-                      echo "Repositório ${{ env.SERVICE_NAME }} já existe."
+                      echo "Repositório ${{ env.REPO_NAME }} já existe."
                     fi
 
             -   name: Build e push da imagem
+                env:
+                    IMG_SHA: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
                 run: |
-                    docker build -t "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" .
-                    docker push "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
+                    docker build -t "${IMG_SHA}" .
+                    docker push "${IMG_SHA}"
 
             -   name: Deploy no Cloud Run
                 id: deploy
@@ -223,14 +275,14 @@ jobs:
                 with:
                     service: ${{ env.SERVICE_NAME }}
                     region: ${{ env.REGION }}
-                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
                     env_vars: |
                         API_KEY=${{ env.API_KEY }}
                     flags: '--allow-unauthenticated'
 
             -   name: Limpar imagens antigas (manter 5)
                 env:
-                    REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}
+                    REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}
                     SVC: ${{ env.SERVICE_NAME }}
                 run: |
                     set -euo pipefail
