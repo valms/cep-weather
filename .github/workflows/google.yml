@@ -1,71 +1,82 @@
-name: Deploy to Cloud Run
+name: Deploy para Cloud Run
 
 on:
     push:
-        branches:
-            - master
-        paths-ignore:
-            - 'README.md'
-            - '.gitignore'
-            - '.editorconfig'
+        branches: [ master ]
+    paths-ignore:
+        - 'README.md'
+        - '.gitignore'
+        - '.editorconfig'
 
 env:
     PROJECT_ID: fullcycle-p
-    API_KEY: ${{ secrets.WEATHER_API_KEY }}
-    SERVICE_NAME: cep-weather-api
     REGION: southamerica-east1
-    APP_NAME: cep-weather-api
+    SERVICE_NAME: cep-weather-api
+    REPO_NAME: cep-weather-api
+    API_KEY: ${{ secrets.WEATHER_API_KEY }}
 
 jobs:
     deploy:
         runs-on: ubuntu-latest
-
         steps:
-            -   name: Checkout code
+            -   name: Checkout do código
                 uses: actions/checkout@v4
 
-            -   id: 'auth'
-                uses: 'google-github-actions/auth@v2'
+            -   name: Autenticar no Google Cloud
+                id: auth
+                uses: google-github-actions/auth@v2
                 with:
-                    credentials_json: '${{ secrets.GCP_SA_KEY }}'
+                    credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-            -   name: 'Set up Cloud SDK'
-                uses: 'google-github-actions/setup-gcloud@v2'
+            -   name: Instalar Google Cloud SDK
+                uses: google-github-actions/setup-gcloud@v2
 
-            -   name: Authorize Docker push
+            -   name: Configurar Docker para Artifact Registry
                 run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev
 
-            -   name: Check and Create Artifact Registry repository
+            -   name: Garantir repositório no Artifact Registry
                 run: |
-                    if ! gcloud artifacts repositories describe ${{ env.SERVICE_NAME }} \
-                        --location=${{ env.REGION }} \
-                        --project=${{ env.PROJECT_ID }} > /dev/null 2>&1; then
-                      gcloud artifacts repositories create ${{ env.SERVICE_NAME }} \
+                    if ! gcloud artifacts repositories describe "${{ env.REPO_NAME }}" \
+                      --location="${{ env.REGION }}" \
+                      --project="${{ env.PROJECT_ID }}" > /dev/null 2>&1; then
+                      gcloud artifacts repositories create "${{ env.REPO_NAME }}" \
                         --repository-format=docker \
-                        --location=${{ env.REGION }} \
-                        --project=${{ env.PROJECT_ID }}
+                        --location="${{ env.REGION }}" \
+                        --project="${{ env.PROJECT_ID }}"
                     else
-                      echo "Repository ${{ env.SERVICE_NAME }} already exists."
+                      echo "Repository '${{ env.REPO_NAME }}' já existe."
                     fi
 
-            -   name: Build and Push Container
+            -   name: Build e push da imagem Docker
+                env:
+                    IMAGE_URI: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
                 run: |
-                    docker build -t "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}" .
-                    docker push "${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}"
+                    docker build -t "${IMAGE_URI}" .
+                    docker push "${IMAGE_URI}"
 
-            -   name: Deploy to Cloud Run
+            -   name: Deploy no Cloud Run
                 id: deploy
                 uses: google-github-actions/deploy-cloudrun@v2
                 with:
                     service: ${{ env.SERVICE_NAME }}
                     region: ${{ env.REGION }}
-                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+                    image: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
                     env_vars: |
                         API_KEY=${{ env.API_KEY }}
                     flags: '--allow-unauthenticated'
 
-            -   name: Clean up old images
-                run: gcloud artifacts docker images delete ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.SERVICE_NAME }}/${{ env.APP_NAME }} --quiet
+            -   name: Limpar imagens antigas (manter últimas 5)
+                env:
+                    REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}
+                run: |
+                    set -euo pipefail
+                    gcloud artifacts docker images list "${REPO_PATH}" \
+                      --format="get(IMAGE)" \
+                      --include-tags \
+                      --sort-by=~UPDATE_TIME | \
+                    awk -v svc="${{ env.SERVICE_NAME }}" -F ':' '$1 ~ "/"svc"$"' | \
+                    tail -n +6 | \
+                    xargs -r -I {} gcloud artifacts docker images delete "{}" --quiet --delete-tags
 
-            -   name: Show Output
-                run: echo ${{ steps.deploy.outputs.url }}
+            -   name: Exibir URL do serviço
+                run: echo "${{ steps.deploy.outputs.url }}"

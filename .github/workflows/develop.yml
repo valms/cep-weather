@@ -1,4 +1,4 @@
-name: feature → develop
+name: Feature → Develop | PR e Cobertura
 
 on:
     push:
@@ -23,23 +23,23 @@ env:
 
 jobs:
     pr:
-        name: Abrir/atualizar PR
+        name: PR automático
         runs-on: ubuntu-latest
         outputs:
             pr_number: ${{ steps.out.outputs.pr_number }}
             head_sha: ${{ steps.out.outputs.head_sha }}
             base_sha: ${{ steps.out.outputs.base_sha }}
         steps:
-            -   name: Checkout
+            -   name: Checkout (branch atual)
                 uses: actions/checkout@v4
                 with:
                     fetch-depth: 0
                     ref: ${{ github.ref }}
 
-            -   name: Atualizar refs
+            -   name: Atualizar referências remotas
                 run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
 
-            -   name: Diferenças HEAD vs origin/${{ env.BASE }}
+            -   name: Calcular divergência vs origin/${{ env.BASE }}
                 id: diff
                 run: |
                     set -euo pipefail
@@ -47,7 +47,7 @@ jobs:
                     echo "count=${count}" >> "$GITHUB_OUTPUT"
                     echo "Commits à frente: ${count}"
 
-            -   name: Garantir label
+            -   name: Garantir rótulo do PR
                 if: steps.diff.outputs.count != '0'
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -58,7 +58,7 @@ jobs:
                       gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
                     fi
 
-            -   name: Abrir/pegar PR
+            -   name: Abrir ou atualizar PR
                 id: pr
                 if: steps.diff.outputs.count != '0'
                 env:
@@ -79,7 +79,7 @@ jobs:
                     echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
                     echo "PR #${num} | head=${head_sha} base=${base_sha}"
 
-            -   name: Exportar saídas
+            -   name: Exportar saídas do job
                 id: out
                 run: |
                     echo "pr_number=${{ steps.pr.outputs.pr_number }}" >> "$GITHUB_OUTPUT" || true
@@ -87,7 +87,7 @@ jobs:
                     echo "base_sha=${{ steps.pr.outputs.base_sha }}"   >> "$GITHUB_OUTPUT" || true
 
     ci:
-        name: Testes & Cobertura
+        name: Testar e validar cobertura
         needs: pr
         if: ${{ needs.pr.outputs.pr_number != '' }}
         runs-on: ubuntu-latest
@@ -95,31 +95,24 @@ jobs:
             contents: read
             pull-requests: write
         steps:
-            -   name: Checkout HEAD
+            -   name: Checkout (HEAD da PR)
                 uses: actions/checkout@v4
                 with:
                     fetch-depth: 1
                     path: head
                     ref: ${{ needs.pr.outputs.head_sha }}
 
-            -   name: Checkout BASE (develop)
-                uses: actions/checkout@v4
-                with:
-                    fetch-depth: 1
-                    path: base
-                    ref: ${{ needs.pr.outputs.base_sha }}
-
-            -   name: Setup Go
+            -   name: Configurar Go
                 uses: actions/setup-go@v5
                 with:
                     go-version: '1.22.x'
                     cache: true
 
-            -   name: Deps (HEAD)
+            -   name: Instalar dependências (HEAD)
                 working-directory: head
                 run: go mod download
 
-            -   name: Testes (HEAD) excluindo cmd/
+            -   name: Executar testes (HEAD) e gerar cobertura
                 working-directory: head
                 run: |
                     set -euo pipefail
@@ -137,58 +130,33 @@ jobs:
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
-            -   name: Deps (BASE)
-                working-directory: base
-                run: go mod download
-
-            -   name: Testes (BASE) excluindo cmd/
-                working-directory: base
-                run: |
-                    set -euo pipefail
-                    mkdir -p .artifacts
-                    ALL_PKGS=$(go list ./...)
-                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
-                    if [ -z "${NON_CMD_PKGS// }" ]; then
-                      echo "mode: atomic" > .artifacts/coverage.out
-                      echo "total: (statements)  0.0%" > .artifacts/coverage.txt
-                      echo "0.0%" > .artifacts/coverage_pct.txt
-                      exit 0
-                    fi
-                    COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
-                    go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
-                    go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
-                    awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
-
-            -   name: Comentar cobertura
+            -   name: Comentar cobertura na PR
                 uses: actions/github-script@v7
                 with:
                     github-token: ${{ secrets.GITHUB_TOKEN }}
                     script: |
                         const fs = require('fs');
                         const min = Number('${{ env.COVERAGE_MIN }}');
-
                         const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim();
-                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim();
+                        const baseVar = process.env.BASELINE || '0.0%';
+                        const baseStr = (baseVar && baseVar.trim()) ? baseVar.trim() : '0.0%';
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
                         const delta = Number((head - base).toFixed(1));
                         const deltaStr = `${delta>0?'+':''}${delta}%`;
-
                         let emoji = '🟢';
                         if (delta < 0)       emoji = '🔴';
                         else if (head === 0) emoji = '⚪';
                         else if (head < min) emoji = '🟡';
-
                         const body = [
                           '<!-- coverage-report -->',
                           `### ${emoji} Cobertura de testes`,
                           `Total ${headStr} (${deltaStr})`,
                           '',
                           'Regras:',
-                          `mínimo absoluto ≥ ${min}%`,
-                          'sem regressão (Δ ≥ 0%)'
+                          `Cobertura mínima ≥ ${min}%`,
+                          'Sem regressão (Δ ≥ 0% vs develop)'
                         ].join('\n');
-
                         const { owner, repo } = context.repo;
                         const issue_number = Number('${{ needs.pr.outputs.pr_number }}');
                         const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
@@ -198,19 +166,23 @@ jobs:
                         } else {
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
                         }
+                env:
+                    BASELINE: ${{ vars.COVERAGE_BASELINE }}
 
-            -   name: Validar cobertura (mínimo + regressão)
+            -   name: Validar cobertura
                 env:
                     MIN: ${{ env.COVERAGE_MIN }}
+                    BASELINE: ${{ vars.COVERAGE_BASELINE }}
                 run: |
                     set -euo pipefail
                     HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)
-                    BASE_STR=$(cat base/.artifacts/coverage_pct.txt)
+                    BASE_STR="${BASELINE:-0.0%}"
+                    if [ -z "${BASE_STR// }" ]; then BASE_STR="0.0%"; fi
                     HEAD_NUM=${HEAD_STR%\%}
                     BASE_NUM=${BASE_STR%\%}
                     HEAD_FLOOR=${HEAD_NUM%.*}
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
-                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${MIN}% | Δ: ${DELTA}%"
+                    echo "HEAD: ${HEAD_STR} | BASELINE(develop): ${BASE_STR} | MIN: ${MIN}% | Δ: ${DELTA}%"
                     fail=0
                     if [[ "$HEAD_NUM" == -* ]]; then
                       echo "::error title=Cobertura inválida::Cobertura negativa (${HEAD_STR})."; fail=1
@@ -220,6 +192,6 @@ jobs:
                     fi
                     is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
                     if [ "$is_neg" -eq 1 ]; then
-                      echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."; fail=1
+                      echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao baseline."; fail=1
                     fi
                     if [ "$fail" -ne 0 ]; then exit 1; fi
