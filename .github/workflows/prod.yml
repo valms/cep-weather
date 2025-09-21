@@ -167,32 +167,35 @@ jobs:
                       gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
                     fi
 
-            - name: Abrir / atualizar PR develop → ${{ env.PROD_BRANCH }}
-              id: pr
-              env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                  BASE: ${{ env.PROD_BRANCH }}
-                  HEAD: develop
-                  NEXT: ${{ steps.next.outputs.next_tag }}
-                  PREV: ${{ steps.last.outputs.last_tag }}
-                  CHANGELOG_PT: ${{ steps.changelog.outputs.md || '' }}
-              run: |
-                  set -euo pipefail
 
-                  cat > .pr_body.md <<'MD'
-                  Promove `develop` → `${BASE}`
+            -   name: Abrir/atualizar PR develop → ${{ env.PROD_BRANCH }}
+                id: pr
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    BASE: ${{ env.PROD_BRANCH }}
+                    HEAD: develop
+                    NEXT: ${{ steps.next.outputs.next_tag }}
+                    PREV: ${{ steps.last.outputs.last_tag }}
+                    CHANGELOG_PATH: ${{ steps.changelog.outputs.changelog_path }}
+                run: |
+                    set -euo pipefail
 
-                  **Release:** **${NEXT}**
-                  **Rollback sugerido:** **${PREV:-<nenhum>}**
+                    CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}" 2>/dev/null || echo "_Sem mudanças listadas_")"
 
-                  ## Changelog — ${NEXT}
-                  ${CHANGELOG_PT:-_Sem mudanças listadas_}
-                  MD
+                    {
+                      echo "Promove \`develop\` → \`${BASE}\`"
+                      echo
+                      echo "**Release:** **${NEXT}**  "
+                      echo "**Rollback sugerido:** **${PREV:-<nenhum>}**"
+                      echo
+                      echo "${CHANGELOG_CONTENT}"
+                    } > .pr_body.md
 
-                  num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
-                  title="release(${BASE}): ${NEXT}"
-                  if [ -z "${num}" ]; then
-                    gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
-                  else
-                    gh pr edit "${num}" --title "${title}" --body-file .pr_body.md
-                  fi
+                    num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
+                    title="release(${BASE}): ${NEXT}"
+                    if [ -z "${num}" ]; then
+                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
+                    else
+                      gh pr edit "${num}" --title "${title}" --body-file .pr_body.md
+                    fi
+
