@@ -2,11 +2,12 @@ name: Deploy para Cloud Run
 
 on:
     push:
-        branches: [ master ]
-    paths-ignore:
-        - 'README.md'
-        - '.gitignore'
-        - '.editorconfig'
+        branches:
+            - master
+        paths-ignore:
+            - 'README.md'
+            - '.gitignore'
+            - '.editorconfig'
 
 env:
     PROJECT_ID: fullcycle-p

@@ -3,7 +3,6 @@ name: Atualizar baseline de cobertura
 on:
     push:
         branches: [ 'develop' ]
-    workflow_dispatch: { }
 
 permissions:
     contents: read
@@ -13,15 +12,17 @@ jobs:
     update:
         runs-on: ubuntu-latest
         steps:
-            -   name: Checkout do repositório (develop)
+            -   name: Checkout (develop)
                 uses: actions/checkout@v4
                 with: { fetch-depth: 0 }
 
             -   name: Configurar Go
                 uses: actions/setup-go@v5
-                with: { go-version: '1.22.x', cache: true }
+                with:
+                    go-version: '1.22.x'
+                    cache: true
 
-            -   name: Instalar dependências
+            -   name: Baixar dependências
                 run: go mod download
 
             -   name: Executar testes e calcular cobertura
@@ -37,16 +38,13 @@ jobs:
                       go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
                       go tool cover -func=.artifacts/coverage.out | awk '/^total:/{print $3}' > .artifacts/coverage_pct.txt
                     fi
+                    echo "Baseline calculado: $(cat .artifacts/coverage_pct.txt)"
 
-            -   name: Publicar baseline de cobertura
+            -   name: Publicar baseline na Repository Variable
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
                     NEW=$(cat .artifacts/coverage_pct.txt)
-                    echo "Novo baseline: ${NEW}"
-
-                    # Atualiza; se não existir, cria
-                    gh api \
-                      -X PATCH \
-                      repos/:owner/:repo/actions/variables/COVERAGE_BASELINE \
+                    gh variable set COVERAGE_BASELINE --body "$NEW"
+                    echo "COVERAGE_BASELINE atualizado para: $NEW"

@@ -3,7 +3,6 @@ name: develop → prod
 on:
     push:
         branches: [ 'develop' ]
-    workflow_dispatch: { }
 
 concurrency:
     group: release-${{ github.ref_name }}
