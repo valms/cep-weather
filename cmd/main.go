@@ -1,12 +1,13 @@
 package main
 
 import (
-	"cep-weather/internal"
-	"cep-weather/model"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+
+	"github.com/valms/cep-weather/internal"
+	"github.com/valms/cep-weather/model"
 
 	"github.com/joho/godotenv"
 )
@@ -36,9 +37,9 @@ func handleRequest(w http.ResponseWriter, r *http.Request) {
 
 	cep := r.URL.Query().Get("cep")
 
-	impl := internal.NewWeatherImpl(cep)
+	impl := internal.NewWeatherOpsImpl(cep)
 
-	city, err, status := impl.FetchCityFromCEP(cep)
+	city, err, status := impl.FetchCityFromCEP()
 
 	if err != nil {
 		http.Error(w, err.Error(), status)

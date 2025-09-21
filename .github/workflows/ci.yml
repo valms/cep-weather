@@ -1,98 +1,40 @@
-name: feature → develop (PR + CI)
+name: Testes & Cobertura (PR → develop)
 
 on:
-    push:
-        branches: [ 'feature/**' ]
+    pull_request:
+        branches: [ 'develop' ]
+        types: [ opened, synchronize, reopened ]
+
+    workflow_run:
+        workflows: [ 'feature → develop (abrir/atualizar PR)' ]
+        types: [ completed ]
 
 concurrency:
-    group: pr-${{ github.ref_name }}
+    group: ci-pr-${{ github.event.pull_request.number }}
     cancel-in-progress: true
 
 env:
-    BASE: develop
-    HEAD: ${{ github.ref_name }}
-    PR_LABEL: type:feature
-    PR_LABEL_COLOR: 0E8A16
-    PR_LABEL_DESC: Feature
     COVERAGE_MIN: '70'
 
+permissions:
+    contents: read
+    pull-requests: write
+
 jobs:
-    pr:
-        name: Abrir/atualizar PR
-        if: ${{ github.event_name == 'push' }}
-        runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            pull-requests: write
-            issues: write
-
-        steps:
-            -   name: Checkout
-                uses: actions/checkout@v5
-                with:
-                    fetch-depth: 0
-                    ref: ${{ github.ref }}
-
-            -   name: Atualizar refs
-                run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
-
-            -   name: Só cria PR se houver diferenças
-                id: diff
-                run: |
-                    set -euo pipefail
-                    count=$(git rev-list --right-only --count origin/${BASE}...${HEAD} 2>/dev/null || echo 0)
-                    echo "count=${count}" >> "$GITHUB_OUTPUT"
-                    if [ "$count" -eq 0 ]; then
-                      echo "Sem diferenças entre ${HEAD} e origin/${BASE}. Encerrando."
-                      exit 0
-                    fi
-                    echo "Há ${count} commit(s) à frente de origin/${BASE}."
-
-            -   name: Garantir label
-                if: ${{ steps.diff.outputs.count != '0' }}
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                run: |
-                    set -euo pipefail
-                    found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
-                    if [ "${found}" != "${PR_LABEL}" ]; then
-                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
-                    fi
-
-            -   name: Abrir (ou pegar) PR
-                if: ${{ steps.diff.outputs.count != '0' }}
-                env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-                run: |
-                    set -euo pipefail
-                    num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
-                    if [ -z "${num}" ]; then
-                      title="feat: ${HEAD} → ${BASE}"
-                      body="PR automática de \`${HEAD}\` para \`${BASE}\`."
-                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body "${body}" --assignee "valms" --label "${PR_LABEL}"
-                      num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
-                      echo "PR criada: #${num}"
-                    else
-                      echo "PR já aberta: #${num}"
-                    fi
-
     ci:
         name: Testes & Cobertura
-        if: ${{ github.event_name == 'pull_request' }}
         runs-on: ubuntu-latest
-        permissions:
-            contents: read
-            pull-requests: write
-
         steps:
-            -   name: Checkout (HEAD da PR)
+            # HEAD (commit da PR)
+            -   name: Checkout HEAD
                 uses: actions/checkout@v5
                 with:
                     fetch-depth: 1
                     ref: ${{ github.event.pull_request.head.sha }}
                     path: head
 
-            -   name: Checkout (BASE develop)
+            # BASE (develop do alvo da PR)
+            -   name: Checkout BASE (develop)
                 uses: actions/checkout@v5
                 with:
                     fetch-depth: 1
@@ -137,27 +79,26 @@ jobs:
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
-            -   name: Comentar cobertura na PR
-                if: ${{ always() }}
+            -   name: Comentar cobertura (resumo curto)
                 uses: actions/github-script@v7
                 with:
-                    github-token: ${{ secrets.GITHUB_TOKEN }}
+                    github-token: ${{ github.token }}
                     script: |
                         const fs = require('fs');
+                        const min = Number(process.env.COVERAGE_MIN || '70');
 
-                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim();
-                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim();
+                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
+                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
                         const head = Number(headStr.replace('%',''));
                         const base = Number(baseStr.replace('%',''));
-                        const min  = Number(process.env.COVERAGE_MIN || '70');
-
                         const delta = Number((head - base).toFixed(1));
-                        const deltaStr = `${delta > 0 ? '+' : ''}${delta}%`;
+                        const deltaStr = `${delta>0?'+':''}${delta}%`;
 
+                        // semântica do ícone: amarelo se abaixo do mínimo (>0), cinza se 0, verde se ok, vermelho se regressão
                         let emoji = '🟢';
-                        if (delta < 0)            emoji = '🔴';
-                        else if (head === 0)      emoji = '⚪';
-                        else if (head < min)      emoji = '🟡';
+                        if (delta < 0)       emoji = '🔴';
+                        else if (head === 0) emoji = '⚪';
+                        else if (head < min) emoji = '🟡';
 
                         const body = [
                           '<!-- coverage-report -->',
@@ -171,7 +112,6 @@ jobs:
 
                         const { owner, repo } = context.repo;
                         const issue_number = context.payload.pull_request.number;
-
                         const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
                         const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
                         if (mine) {
@@ -180,25 +120,21 @@ jobs:
                           await github.rest.issues.createComment({ owner, repo, issue_number, body });
                         }
 
-            -   name: Validar cobertura (mínimo e regressão)
-                env:
-                    COVERAGE_MIN: ${{ env.COVERAGE_MIN }}
+            -   name: Validar cobertura (mínimo + regressão)
                 run: |
                     set -euo pipefail
-                    HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)       # ex: 12.3%
-                    BASE_STR=$(cat base/.artifacts/coverage_pct.txt)       # ex: 10.0%
+                    HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)
+                    BASE_STR=$(cat base/.artifacts/coverage_pct.txt)
                     HEAD_NUM=${HEAD_STR%\%}
                     BASE_NUM=${BASE_STR%\%}
-
                     HEAD_FLOOR=${HEAD_NUM%.*}
-                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}%"
-
                     DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
-                    echo "Δ vs develop: ${DELTA}%"
+
+                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}% | Δ: ${DELTA}%"
 
                     fail=0
                     if [[ "$HEAD_NUM" == -* ]]; then
-                      echo "::error title=Cobertura inválida::Cobertura negativa detectada no HEAD (${HEAD_STR})."
+                      echo "::error title=Cobertura inválida::Cobertura negativa (${HEAD_STR})."
                       fail=1
                     fi
                     if (( HEAD_FLOOR < COVERAGE_MIN )); then
@@ -210,17 +146,4 @@ jobs:
                       echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."
                       fail=1
                     fi
-
                     if [ "$fail" -ne 0 ]; then exit 1; fi
-
-            -   name: Publicar artefatos
-                uses: actions/upload-artifact@v4
-                with:
-                    name: coverage
-                    path: |
-                        head/.artifacts/coverage.out
-                        head/.artifacts/coverage.txt
-                        head/.artifacts/coverage_pct.txt
-                        base/.artifacts/coverage.out
-                        base/.artifacts/coverage.txt
-                        base/.artifacts/coverage_pct.txt

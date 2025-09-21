@@ -1,4 +1,4 @@
-module cep-weather
+module github.com/valms/cep-weather
 
 go 1.22
 
