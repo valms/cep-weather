@@ -40,11 +40,19 @@ jobs:
                     fi
                     echo "Baseline calculado: $(cat .artifacts/coverage_pct.txt)"
 
-            -   name: Publicar baseline na Repository Variable
+            -   name: Publicar baseline de cobertura (repo variable)
                 env:
-                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    GH_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }}
                 run: |
                     set -euo pipefail
                     NEW=$(cat .artifacts/coverage_pct.txt)
-                    gh variable set COVERAGE_BASELINE --body "$NEW"
-                    echo "COVERAGE_BASELINE atualizado para: $NEW"
+                    echo "Atualizando COVERAGE_BASELINE para: ${NEW}"
+
+                    OWNER="${{ github.repository_owner }}"
+                    REPO="${{ github.event.repository.name }}"
+
+                    gh api -X PATCH "repos/${OWNER}/${REPO}/actions/variables/COVERAGE_BASELINE" \
+                      -f name='COVERAGE_BASELINE' -f value="${NEW}" \
+                    || gh api -X POST "repos/${OWNER}/${REPO}/actions/variables" \
+                      -f name='COVERAGE_BASELINE' -f value="${NEW}"
+
