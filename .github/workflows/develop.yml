@@ -19,7 +19,7 @@ env:
     PR_LABEL: type:feature
     PR_LABEL_COLOR: 0E8A16
     PR_LABEL_DESC: Feature
-    COVERAGE_MIN: '80'
+    COVERAGE_MIN: '90'
 
 jobs:
     pr:
