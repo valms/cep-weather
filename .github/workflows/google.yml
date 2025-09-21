@@ -1,12 +1,17 @@
-name: Release + Deploy (master)
+name: Release + Deploy
 
 on:
     push:
         branches: [ 'master' ]
+    workflow_dispatch:
 
 permissions:
     contents: write
     pull-requests: write
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: true
 
 env:
     TAG_PREFIX: v
@@ -21,16 +26,22 @@ jobs:
     release:
         name: Criar tag e Release
         runs-on: ubuntu-latest
+        timeout-minutes: 15
         outputs:
             next_tag: ${{ steps.next.outputs.next_tag }}
             changelog_path: ${{ steps.changelog.outputs.path }}
+
         steps:
-            -   uses: actions/checkout@v4
+            -   name: Checkout do código
+                uses: actions/checkout@v4
                 with:
                     fetch-depth: 0
+                    token: ${{ secrets.GITHUB_TOKEN }}
 
             -   name: Fetch tags
-                run: git fetch --tags --force
+                run: |
+                    git fetch --tags --force
+                    git fetch --prune --unshallow
 
             -   name: Última tag
                 id: last
@@ -38,7 +49,7 @@ jobs:
                     set -euo pipefail
                     last_tag=$(git tag --list "${TAG_PREFIX}[0-9]*" --sort=-v:refname | head -n1 || true)
                     echo "last_tag=${last_tag}" >> "$GITHUB_OUTPUT"
-                    echo "Última tag: ${last_tag:-<nenhuma>}"
+                    echo "::notice::Última tag encontrada: ${last_tag:-<nenhuma>}"
 
             -   name: Descobrir bump
                 id: bump
@@ -48,22 +59,34 @@ jobs:
                     if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
                       range="${{ steps.last.outputs.last_tag }}..HEAD"
                     fi
+
                     commits=$(git log --no-merges --pretty=format:%B ${range} || true)
+
+                    # Determina o tipo de bump baseado nos commits
                     bump="${DEFAULT_BUMP}"
                     if echo "$commits" | grep -qiE 'BREAKING CHANGE|!:'; then
                       bump="major"
                     elif echo "$commits" | grep -qiE '^feat(\(.+\))?:'; then
                       bump="minor"
-                    elif echo "$commits" | grep -qiE '^fix(\(.+\))?:|^chore|^refactor|^docs|^test|^ci|^build|^perf|^style'; then
+                    elif echo "$commits" | grep -qiE '^(fix|chore|refactor|docs|test|ci|build|perf|style)(\(.+\))?:'; then
                       bump="patch"
                     fi
+
                     echo "bump=${bump}" >> "$GITHUB_OUTPUT"
+                    echo "::notice::Tipo de bump detectado: ${bump}"
 
             -   name: Calcular próxima versão
                 id: next
                 run: |
                     set -euo pipefail
-                    parse() { ver="$1"; ver="${ver#${TAG_PREFIX}}"; IFS='.' read -r MA MI PA <<<"$ver"; echo "$MA" "$MI" "$PA"; }
+
+                    parse() {
+                      ver="$1"
+                      ver="${ver#${TAG_PREFIX}}"
+                      IFS='.' read -r MA MI PA <<<"$ver"
+                      echo "$MA" "$MI" "$PA"
+                    }
+
                     if [ -z "${{ steps.last.outputs.last_tag }}" ]; then
                       MA=0; MI=1; PA=0
                     else
@@ -74,21 +97,45 @@ jobs:
                         patch|*) PA=$((PA+1));;
                       esac
                     fi
+
                     next="${TAG_PREFIX}${MA}.${MI}.${PA}"
                     echo "next_tag=${next}" >> "$GITHUB_OUTPUT"
-                    echo "Próxima tag: ${next}"
+                    echo "::notice::Próxima versão calculada: ${next}"
 
-            -   name: Changelog (desde última tag)
+            -   name: Gerar Changelog
                 id: changelog
                 run: |
                     set -euo pipefail
                     mkdir -p .artifacts
+
                     range=""
                     if [ -n "${{ steps.last.outputs.last_tag }}" ]; then
                       range="${{ steps.last.outputs.last_tag }}..HEAD"
                     fi
-                    log=$(git log --no-merges --pretty=format:'- %s (%h)' ${range} || true)
-                    echo "${log:-_Sem mudanças listadas_}" > .artifacts/changelog.md
+
+                    {
+                      echo "# Changelog"
+                      echo
+                      echo "## Mudanças nesta versão"
+                      echo
+                      if [ -n "$range" ]; then
+                        # Agrupa commits por tipo
+                        echo "### ⚠️ Breaking Changes"
+                        git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E 'BREAKING CHANGE|!:' || echo "_Nenhuma_"
+                        echo
+                        echo "### ✨ Novas Features"
+                        git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E '^feat(\(.+\))?:' || echo "_Nenhuma_"
+                        echo
+                        echo "### 🐛 Correções"
+                        git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -E '^fix(\(.+\))?:' || echo "_Nenhuma_"
+                        echo
+                        echo "### 🔨 Outras Mudanças"
+                        git log --no-merges --pretty=format:'- %s (%h)' ${range} | grep -vE '^(feat|fix)(\(.+\))?:' || echo "_Nenhuma_"
+                      else
+                        echo "_Release inicial_"
+                      fi
+                    } > .artifacts/changelog.md
+
                     echo "path=.artifacts/changelog.md" >> "$GITHUB_OUTPUT"
 
             -   name: Criar e enviar tag
@@ -97,10 +144,13 @@ jobs:
                 run: |
                     set -euo pipefail
                     if git rev-parse -q --verify "refs/tags/${NEXT}" >/dev/null; then
-                      echo "Tag ${NEXT} já existe."
+                      echo "::warning::Tag ${NEXT} já existe, pulando criação"
                     else
+                      git config user.name "github-actions[bot]"
+                      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
                       git tag -a "${NEXT}" -m "Release ${NEXT}"
                       git push origin "${NEXT}"
+                      echo "::notice::Tag ${NEXT} criada e enviada com sucesso"
                     fi
 
             -   name: Publicar Release
@@ -110,13 +160,25 @@ jobs:
                     name: Release ${{ steps.next.outputs.next_tag }}
                     body_path: ${{ steps.changelog.outputs.changelog_path || steps.changelog.outputs.path }}
                     generate_release_notes: false
+                    draft: false  # Cria release como publicada
+                    prerelease: false
                 env:
                     GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            -   name: Upload do Changelog
+                uses: actions/upload-artifact@v4
+                with:
+                    name: release-artifacts
+                    path: .artifacts/
+                    retention-days: 30
 
     deploy:
         name: Deploy Cloud Run
         runs-on: ubuntu-latest
         needs: release
+        timeout-minutes: 20
+        environment: production
+
         steps:
             -   name: Checkout (tag da release)
                 uses: actions/checkout@v4
@@ -129,15 +191,21 @@ jobs:
                 uses: google-github-actions/auth@v2
                 with:
                     credentials_json: ${{ secrets.GCP_SA_KEY }}
+                    token_format: access_token
 
             -   name: Instalar Google Cloud SDK
                 uses: google-github-actions/setup-gcloud@v2
+                with:
+                    install_components: beta,docker-credential-gcr
 
             -   name: Configurar Docker p/ Artifact Registry
-                run: gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev
+                run: |
+                    gcloud auth configure-docker ${{ env.REGION }}-docker.pkg.dev --quiet
+                    docker buildx create --use
 
             -   name: Garantir repositório (Artifact Registry)
                 run: |
+                    set -euo pipefail
                     if ! gcloud artifacts repositories describe "${{ env.REPO_NAME }}" \
                       --location="${{ env.REGION }}" \
                       --project="${{ env.PROJECT_ID }}" >/dev/null 2>&1; then
@@ -153,9 +221,36 @@ jobs:
                     IMG_SHA: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
                     IMG_VER: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ needs.release.outputs.next_tag }}
                 run: |
-                    docker build -t "${IMG_SHA}" -t "${IMG_VER}" .
-                    docker push "${IMG_SHA}"
-                    docker push "${IMG_VER}"
+                    set -euo pipefail
+
+                    # Build com cache e multi-platform
+                    docker buildx build \
+                      --platform linux/amd64 \
+                      --cache-from type=gha \
+                      --cache-to type=gha,mode=max \
+                      --tag "${IMG_SHA}" \
+                      --tag "${IMG_VER}" \
+                      --push \
+                      .
+
+            -   name: Validar imagem
+                env:
+                    IMAGE: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}/${{ env.SERVICE_NAME }}:${{ needs.release.outputs.next_tag }}
+                run: |
+                    set -euo pipefail
+
+                    echo "::group::Verificando vulnerabilidades"
+                    gcloud beta container images scan "${IMAGE}" \
+                      --format='get(discovery.analysisStatus)' || true
+                    echo "::endgroup::"
+
+                    echo "::group::Validando configuração"
+                    docker pull "${IMAGE}"
+                    if ! docker run --rm "${IMAGE}" /bin/sh -c "exit 0"; then
+                      echo "::error::Falha na validação da imagem"
+                      exit 1
+                    fi
+                    echo "::endgroup::"
 
             -   name: Deploy Cloud Run (tag da release)
                 id: deploy
@@ -167,23 +262,65 @@ jobs:
                     env_vars: |
                         API_KEY=${{ env.API_KEY }}
                         VERSION=${{ needs.release.outputs.next_tag }}
-                    flags: '--allow-unauthenticated'
+                    flags: |
+                        --allow-unauthenticated
+                        --port=8080
+                        --cpu=1
+                        --memory=256Mi
+                        --timeout=30
+                        --min-instances=0
+                        --max-instances=10
+
+            -   name: Verificar deploy
+                run: |
+                    set -euo pipefail
+
+                    URL="${{ steps.deploy.outputs.url }}"
+                    echo "::notice::Verificando deploy em ${URL}"
+
+                    for i in {1..6}; do
+                      if curl -sf "${URL}/health" >/dev/null 2>&1; then
+                        echo "::notice::Serviço respondendo com sucesso"
+                        exit 0
+                      fi
+                      echo "Tentativa ${i}/6: Serviço ainda não responde"
+                      sleep 10
+                    done
+
+                    echo "::error::Timeout aguardando serviço ficar disponível"
+                    exit 1
 
             -   name: Limpar imagens antigas (manter 5)
+                if: success()
                 env:
                     REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}
                     SVC: ${{ env.SERVICE_NAME }}
                 run: |
                     set -euo pipefail
+
+                    echo "::group::Listando imagens antigas"
                     gcloud artifacts docker images list "${REPO_PATH}" \
                       --format="get(IMAGE)" \
                       --include-tags \
                       --sort-by=~UPDATE_TIME | \
                     awk -v svc="$SVC" -F ':' '$1 ~ "/"svc"$"' | \
                     tail -n +6 | \
-                    xargs -r -I {} gcloud artifacts docker images delete "{}" --quiet --delete-tags
+                    while read -r image; do
+                      echo "Removendo: ${image}"
+                      gcloud artifacts docker images delete "${image}" --quiet --delete-tags
+                    done
+                    echo "::endgroup::"
 
-            -   name: Exibir versão e URL
+            -   name: Exibir informações do deploy
                 run: |
-                    echo "Versão deployada: ${{ needs.release.outputs.next_tag }}"
+                    echo "::group::Informações do Deploy"
+                    echo "Versão: ${{ needs.release.outputs.next_tag }}"
                     echo "URL: ${{ steps.deploy.outputs.url }}"
+                    echo "Região: ${{ env.REGION }}"
+                    echo "::endgroup::"
+
+            -   name: Notificar erro (se falhar)
+                if: failure()
+                run: |
+                    echo "::error::Falha no deploy da versão ${{ needs.release.outputs.next_tag }}"
+                    echo "::error::Verifique os logs para mais detalhes"

@@ -3,6 +3,7 @@ name: develop → prod
 on:
     push:
         branches: [ 'develop' ]
+    workflow_dispatch:
 
 concurrency:
     group: rel-pr-${{ github.ref_name }}
@@ -22,14 +23,40 @@ env:
 jobs:
     open_or_update_pr:
         runs-on: ubuntu-latest
+        timeout-minutes: 10  # Previne execuções infinitas
+
+        outputs:
+            pr_number: ${{ steps.create_pr.outputs.pr_number }}
+            rollback_tag: ${{ steps.last.outputs.tag }}
+
         steps:
             -   name: Checkout
                 uses: actions/checkout@v4
                 with:
                     fetch-depth: 0
+                    ref: develop  # Garante checkout do develop
 
-            -   name: Buscar tags
-                run: git fetch --tags --force
+            -   name: Buscar tags e branches
+                run: |
+                    git fetch --tags --force
+                    git fetch origin ${PROD_BRANCH}:refs/remotes/origin/${PROD_BRANCH}
+
+            -   name: Validar divergência com prod
+                id: check_diff
+                run: |
+                    set -euo pipefail
+
+                    # Verifica se develop está atrás do master
+                    behind=$(git rev-list --count HEAD..origin/${PROD_BRANCH})
+                    if [ "$behind" -gt 0 ]; then
+                      echo "::error::Branch develop está $behind commits atrás do ${PROD_BRANCH}. Faça rebase primeiro."
+                      exit 1
+                    fi
+
+                    # Verifica se há commits para promover
+                    ahead=$(git rev-list --count origin/${PROD_BRANCH}..HEAD)
+                    echo "ahead_count=${ahead}" >> "$GITHUB_OUTPUT"
+                    echo "Branch develop está $ahead commits à frente de ${PROD_BRANCH}"
 
             -   name: Última tag
                 id: last
@@ -39,19 +66,28 @@ jobs:
                     echo "tag=${last_tag}" >> "$GITHUB_OUTPUT"
                     echo "Última tag (rollback): ${last_tag:-<nenhuma>}"
 
-            -   name: Gerar changelog (preview)
+            -   name: Gerar changelog
                 id: changelog
                 run: |
                     set -euo pipefail
                     mkdir -p .artifacts
-                    range=""
-                    if [ -n "${{ steps.last.outputs.tag }}" ]; then
-                      range="${{ steps.last.outputs.tag }}..HEAD"
+
+                    range="${{ steps.last.outputs.tag }}..HEAD"
+                    if [ -z "${{ steps.last.outputs.tag }}" ]; then
+                      range="HEAD"
                     fi
-                    git log --no-merges --pretty=format:'- %s (%h)' ${range} > .artifacts/changelog-pt.md || true
-                    if [ ! -s .artifacts/changelog-pt.md ]; then
-                      echo "_Sem mudanças listadas_" > .artifacts/changelog-pt.md
-                    fi
+
+                    {
+                      echo "### 🔄 Mudanças desde ${{ steps.last.outputs.tag || 'início' }}"
+                      echo
+                      git log --no-merges --pretty=format:'- %s (%h)' ${range} || echo "_Sem mudanças_"
+                      echo
+                      echo "### 🧪 Testes e Validações"
+                      echo "- [ ] Testes executados com sucesso"
+                      echo "- [ ] Code review aprovado"
+                      echo "- [ ] QA finalizado"
+                    } > .artifacts/changelog-pt.md
+
                     echo "path=.artifacts/changelog-pt.md" >> "$GITHUB_OUTPUT"
 
             -   name: Garantir rótulo
@@ -59,36 +95,73 @@ jobs:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                 run: |
                     set -euo pipefail
-                    found=$(gh label list --search "${PR_LABEL}" --limit 1 --json name --jq '.[0].name // ""')
-                    if [ "${found}" != "${PR_LABEL}" ]; then
-                      gh label create "${PR_LABEL}" --color "${PR_LABEL_COLOR}" --description "${PR_LABEL_DESC}"
+                    if ! gh label list --json name --jq '.[] | select(.name=="'"${PR_LABEL}"'") | .name' | grep -q "^${PR_LABEL}$"; then
+                      gh label create "${PR_LABEL}" \
+                        --color "${PR_LABEL_COLOR}" \
+                        --description "${PR_LABEL_DESC}"
                     fi
 
-            -   name: Abrir/atualizar PR develop → ${{ env.PROD_BRANCH }}
+            -   name: Criar/atualizar PR
+                id: create_pr
+                if: steps.check_diff.outputs.ahead_count != '0'
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                     BASE: ${{ env.PROD_BRANCH }}
                     HEAD: develop
                 run: |
                     set -euo pipefail
+
                     CHANGELOG_PATH="${{ steps.changelog.outputs.path }}"
-                    CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}" 2>/dev/null || echo "_Sem mudanças listadas_")"
-
+                    CHANGELOG_CONTENT="$(cat "${CHANGELOG_PATH}")"
                     LAST_ROLL="${{ steps.last.outputs.tag }}"
-                    if [ -z "${LAST_ROLL// }" ]; then LAST_ROLL="<nenhum>"; fi
 
+                    # Monta corpo do PR
                     {
-                      echo "Promove \`develop\` → \`${BASE}\`"
+                      echo "## 🚀 Promoção para Produção"
+                      echo "- De: \`develop\`"
+                      echo "- Para: \`${BASE}\`"
                       echo
-                      echo "**Rollback sugerido:** **${LAST_ROLL}**"
+                      echo "### ⚠️ Rollback"
+                      echo "Tag para rollback: **${LAST_ROLL:-<nenhuma>}**"
                       echo
                       echo "${CHANGELOG_CONTENT}"
                     } > .pr_body.md
 
+                    # Busca PR existente ou cria novo
                     num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number // empty')
-                    title="release(${BASE}): preview"
+                    title="release(${BASE}): preview changes"
+
                     if [ -z "${num}" ]; then
-                      gh pr create --base "${BASE}" --head "${HEAD}" --title "${title}" --body-file .pr_body.md --label "${PR_LABEL}"
+                      echo "Criando novo PR..."
+                      gh pr create \
+                        --base "${BASE}" \
+                        --head "${HEAD}" \
+                        --title "${title}" \
+                        --body-file .pr_body.md \
+                        --label "${PR_LABEL}"
+
+                      num=$(gh pr list --base "${BASE}" --head "${HEAD}" --state open --json number --jq '.[0].number')
                     else
-                      gh pr edit "${num}" --title "${title}" --body-file .pr_body.md
+                      echo "Atualizando PR #${num}..."
+                      gh pr edit "${num}" \
+                        --title "${title}" \
+                        --body-file .pr_body.md
                     fi
+
+                    echo "pr_number=${num}" >> "$GITHUB_OUTPUT"
+
+            -   name: Validação final
+                if: success()
+                run: |
+                    echo "✅ PR criado/atualizado com sucesso"
+                    echo "📝 Changelog gerado"
+                    echo "🏷️ Última tag: ${{ steps.last.outputs.tag }}"
+                    echo "🔗 PR número: ${{ steps.create_pr.outputs.pr_number }}"
+
+            -   name: Upload do changelog
+                if: always()
+                uses: actions/upload-artifact@v4
+                with:
+                    name: changelog
+                    path: .artifacts/changelog-pt.md
+                    retention-days: 30
