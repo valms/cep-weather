@@ -16,6 +16,7 @@ permissions:
     contents: read
     pull-requests: write
 
+
 env:
     COVERAGE_MIN: '80'
 
