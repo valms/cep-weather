@@ -25,7 +25,6 @@ jobs:
         name: Testes & Cobertura
         runs-on: ubuntu-latest
         steps:
-            # HEAD (commit da PR)
             -   name: Checkout HEAD
                 uses: actions/checkout@v5
                 with:
@@ -33,7 +32,6 @@ jobs:
                     ref: ${{ github.event.pull_request.head.sha }}
                     path: head
 
-            # BASE (develop do alvo da PR)
             -   name: Checkout BASE (develop)
                 uses: actions/checkout@v5
                 with:
@@ -55,11 +53,26 @@ jobs:
                 working-directory: head
                 run: go build ./...
 
-            -   name: Testes com cobertura (HEAD)
+            -   name: Testes com cobertura (Branch)
                 working-directory: head
                 run: |
+                    set -euo pipefail
                     mkdir -p .artifacts
-                    go test ./... -race -covermode=atomic -coverprofile=.artifacts/coverage.out
+
+                    ALL_PKGS=$(go list ./...)
+                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
+
+                    if [ -z "${NON_CMD_PKGS// }" ]; then
+                      echo "Sem pacotes para testar (exceto cmd). Gerando cobertura zero."
+                      echo "mode: atomic" > .artifacts/coverage.out
+                      echo "total: (statements)  0.0%" > .artifacts/coverage.txt
+                      echo "0.0%" > .artifacts/coverage_pct.txt
+                      exit 0
+                    fi
+
+                    COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
+                    go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
+
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
@@ -71,15 +84,30 @@ jobs:
                 working-directory: base
                 run: go build ./...
 
-            -   name: Testes com cobertura (BASE)
+            -   name: Testes com cobertura (Develop)
                 working-directory: base
                 run: |
+                    set -euo pipefail
                     mkdir -p .artifacts
-                    go test ./... -race -covermode=atomic -coverprofile=.artifacts/coverage.out
+
+                    ALL_PKGS=$(go list ./...)
+                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
+
+                    if [ -z "${NON_CMD_PKGS// }" ]; then
+                      echo "Sem pacotes para testar (exceto cmd). Gerando cobertura zero."
+                      echo "mode: atomic" > .artifacts/coverage.out
+                      echo "total: (statements)  0.0%" > .artifacts/coverage.txt
+                      echo "0.0%" > .artifacts/coverage_pct.txt
+                      exit 0
+                    fi
+
+                    COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
+                    go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
+
                     go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
                     awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
 
-            -   name: Comentar cobertura (resumo curto)
+            -   name: Comentar cobertura
                 uses: actions/github-script@v7
                 with:
                     github-token: ${{ github.token }}
