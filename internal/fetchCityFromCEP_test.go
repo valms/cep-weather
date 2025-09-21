@@ -46,13 +46,12 @@ func TestFetchCityFromCEP_InvalidCEP(t *testing.T) {
 	for _, cep := range invalidCEPNotFound {
 		impl := NewWeatherImpl(cep)
 		city, err, status := impl.FetchCityFromCEP(cep)
-
 		if status != http.StatusNotFound {
 			t.Errorf("esperava status %d, mas veio %d", http.StatusNotFound, status)
 		}
 
-		if err == nil {
-			t.Errorf("esperava um erro, mas veio nil")
+		if err.Error() != "can not find zipcode" {
+			t.Errorf("erro esperado: 'can not find zipcode' e erro atual: '%s'", err.Error())
 		}
 
 		if city != "" {
