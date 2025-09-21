@@ -1,4 +1,4 @@
-name: feature → develop (abrir/atualizar PR)
+name: feature → develop
 
 on:
     push:
