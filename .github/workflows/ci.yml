@@ -1,0 +1,177 @@
+name: Testes & Cobertura (PR → develop)
+
+on:
+    pull_request:
+        branches: [ 'develop' ]
+        types: [ opened, synchronize, reopened ]
+
+    workflow_run:
+        workflows: [ 'feature → develop (abrir/atualizar PR)' ]
+        types: [ completed ]
+
+concurrency:
+    group: ci-pr-${{ github.event.pull_request.number }}
+    cancel-in-progress: true
+
+env:
+    COVERAGE_MIN: '80'
+
+permissions:
+    contents: read
+    pull-requests: write
+
+jobs:
+    ci:
+        name: Testes & Cobertura
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Checkout HEAD
+                uses: actions/checkout@v5
+                with:
+                    fetch-depth: 1
+                    ref: ${{ github.event.pull_request.head.sha }}
+                    path: head
+
+            -   name: Checkout BASE (develop)
+                uses: actions/checkout@v5
+                with:
+                    fetch-depth: 1
+                    ref: ${{ github.event.pull_request.base.sha }}
+                    path: base
+
+            -   name: Setup Go
+                uses: actions/setup-go@v5
+                with:
+                    go-version: '1.22.x'
+                    cache: true
+
+            -   name: Baixar deps (HEAD)
+                working-directory: head
+                run: go mod download
+
+            -   name: Build (HEAD)
+                working-directory: head
+                run: go build ./...
+
+            -   name: Testes com cobertura (Branch)
+                working-directory: head
+                run: |
+                    set -euo pipefail
+                    mkdir -p .artifacts
+
+                    ALL_PKGS=$(go list ./...)
+                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
+
+                    if [ -z "${NON_CMD_PKGS// }" ]; then
+                      echo "Sem pacotes para testar (exceto cmd). Gerando cobertura zero."
+                      echo "mode: atomic" > .artifacts/coverage.out
+                      echo "total: (statements)  0.0%" > .artifacts/coverage.txt
+                      echo "0.0%" > .artifacts/coverage_pct.txt
+                      exit 0
+                    fi
+
+                    COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
+                    go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
+
+                    go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
+                    awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
+
+            -   name: Baixar deps (BASE)
+                working-directory: base
+                run: go mod download
+
+            -   name: Build (BASE)
+                working-directory: base
+                run: go build ./...
+
+            -   name: Testes com cobertura (Develop)
+                working-directory: base
+                run: |
+                    set -euo pipefail
+                    mkdir -p .artifacts
+
+                    ALL_PKGS=$(go list ./...)
+                    NON_CMD_PKGS=$(printf "%s\n" $ALL_PKGS | grep -vE '(^|/)cmd($|/)' || true)
+
+                    if [ -z "${NON_CMD_PKGS// }" ]; then
+                      echo "Sem pacotes para testar (exceto cmd). Gerando cobertura zero."
+                      echo "mode: atomic" > .artifacts/coverage.out
+                      echo "total: (statements)  0.0%" > .artifacts/coverage.txt
+                      echo "0.0%" > .artifacts/coverage_pct.txt
+                      exit 0
+                    fi
+
+                    COVERPKG=$(printf "%s\n" $NON_CMD_PKGS | paste -sd, -)
+                    go test $NON_CMD_PKGS -race -covermode=atomic -coverpkg="$COVERPKG" -coverprofile=.artifacts/coverage.out
+
+                    go tool cover -func=.artifacts/coverage.out | tee .artifacts/coverage.txt
+                    awk '/^total:/{print $3}' .artifacts/coverage.txt > .artifacts/coverage_pct.txt
+
+            -   name: Comentar cobertura
+                uses: actions/github-script@v7
+                with:
+                    github-token: ${{ github.token }}
+                    script: |
+                        const fs = require('fs');
+                        const min = Number(process.env.COVERAGE_MIN || '70');
+
+                        const headStr = fs.readFileSync('head/.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
+                        const baseStr = fs.readFileSync('base/.artifacts/coverage_pct.txt','utf8').trim(); // "6.8%"
+                        const head = Number(headStr.replace('%',''));
+                        const base = Number(baseStr.replace('%',''));
+                        const delta = Number((head - base).toFixed(1));
+                        const deltaStr = `${delta>0?'+':''}${delta}%`;
+
+                        // semântica do ícone: amarelo se abaixo do mínimo (>0), cinza se 0, verde se ok, vermelho se regressão
+                        let emoji = '🟢';
+                        if (delta < 0)       emoji = '🔴';
+                        else if (head === 0) emoji = '⚪';
+                        else if (head < min) emoji = '🟡';
+
+                        const body = [
+                          '<!-- coverage-report -->',
+                          `### ${emoji} Cobertura de testes`,
+                          `Total ${headStr} (${deltaStr})`,
+                          '',
+                          'Regras:',
+                          `mínimo absoluto ≥ ${min}%`,
+                          'sem regressão (Δ ≥ 0%)'
+                        ].join('\n');
+
+                        const { owner, repo } = context.repo;
+                        const issue_number = context.payload.pull_request.number;
+                        const { data: comments } = await github.rest.issues.listComments({ owner, repo, issue_number });
+                        const mine = comments.find(c => c.user?.type === 'Bot' && c.body?.includes('<!-- coverage-report -->'));
+                        if (mine) {
+                          await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+                        } else {
+                          await github.rest.issues.createComment({ owner, repo, issue_number, body });
+                        }
+
+            -   name: Validar cobertura (mínimo + regressão)
+                run: |
+                    set -euo pipefail
+                    HEAD_STR=$(cat head/.artifacts/coverage_pct.txt)
+                    BASE_STR=$(cat base/.artifacts/coverage_pct.txt)
+                    HEAD_NUM=${HEAD_STR%\%}
+                    BASE_NUM=${BASE_STR%\%}
+                    HEAD_FLOOR=${HEAD_NUM%.*}
+                    DELTA=$(awk -v h="$HEAD_NUM" -v b="$BASE_NUM" 'BEGIN{printf "%.1f", h-b}')
+
+                    echo "HEAD: ${HEAD_STR} | BASE: ${BASE_STR} | MIN: ${COVERAGE_MIN}% | Δ: ${DELTA}%"
+
+                    fail=0
+                    if [[ "$HEAD_NUM" == -* ]]; then
+                      echo "::error title=Cobertura inválida::Cobertura negativa (${HEAD_STR})."
+                      fail=1
+                    fi
+                    if (( HEAD_FLOOR < COVERAGE_MIN )); then
+                      echo "::error title=Cobertura insuficiente::Requerido ≥ ${COVERAGE_MIN}%, obtido ${HEAD_STR}."
+                      fail=1
+                    fi
+                    is_neg=$(awk -v d="$DELTA" 'BEGIN{print (d<0)?1:0}')
+                    if [ "$is_neg" -eq 1 ]; then
+                      echo "::error title=Regressão de cobertura::Δ ${DELTA}% em relação ao develop."
+                      fail=1
+                    fi
+                    if [ "$fail" -ne 0 ]; then exit 1; fi

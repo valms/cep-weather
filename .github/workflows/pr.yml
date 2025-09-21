@@ -1,0 +1,70 @@
+name: feature → develop (abrir/atualizar PR)
+
+on:
+    push:
+        branches: [ 'feature/**' ]
+
+concurrency:
+    group: pr-${{ github.ref_name }}
+    cancel-in-progress: true
+
+env:
+    BASE: develop
+    HEAD: ${{ github.ref_name }}
+    PR_LABEL: type:feature
+    PR_LABEL_COLOR: 0E8A16
+    PR_LABEL_DESC: Feature
+
+permissions:
+    contents: read
+    pull-requests: write
+    issues: write
+
+jobs:
+    pr:
+        name: Abrir/atualizar PR
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Checkout
+                uses: actions/checkout@v5
+                with:
+                    fetch-depth: 0
+                    ref: ${{ github.ref }}
+
+            -   name: Atualizar refs
+                run: git fetch --prune --no-tags origin +refs/heads/*:refs/remotes/origin/*
+
+            -   name: Só cria PR se houver diferenças
+                id: diff
+                run: |
+                    set -euo pipefail
+                    count=$(git rev-list --right-only --count origin/${{ env.BASE }}...${{ env.HEAD }} 2>/dev/null || echo 0)
+                    echo "count=${count}" >>"$GITHUB_OUTPUT"
+                    if [ "$count" -eq 0 ]; then
+                      echo "Sem diferenças. Encerrando."
+                      exit 0
+                    fi
+
+            -   name: Garantir label
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                run: |
+                    set -euo pipefail
+                    found=$(gh label list --search "${{ env.PR_LABEL }}" --limit 1 --json name --jq '.[0].name // ""')
+                    if [ "${found}" != "${{ env.PR_LABEL }}" ]; then
+                      gh label create "${{ env.PR_LABEL }}" --color "${{ env.PR_LABEL_COLOR }}" --description "${{ env.PR_LABEL_DESC }}"
+                    fi
+
+            -   name: Abrir (ou pegar) PR
+                if: ${{ steps.diff.outputs.count != '0' }}
+                env:
+                    GH_TOKEN: ${{ github.token }}
+                run: |
+                    set -euo pipefail
+                    num=$(gh pr list --base "${{ env.BASE }}" --head "${{ env.HEAD }}" --state open --json number --jq '.[0].number // empty')
+                    if [ -z "${num}" ]; then
+                      title="feat: ${{ env.HEAD }} → ${{ env.BASE }}"
+                      body="PR automática de \`${{ env.HEAD }}\` para \`${{ env.BASE }}\`."
+                      gh pr create --base "${{ env.BASE }}" --head "${{ env.HEAD }}" --title "${title}" --body "${body}" --assignee "valms" --label "${{ env.PR_LABEL }}"
+                    fi
