@@ -9,7 +9,8 @@ permissions:
     actions: write
 
 jobs:
-    update:
+    atualiza:
+        name: Atualizar Cobertura padrao do projeto
         runs-on: ubuntu-latest
         steps:
             -   name: Checkout (develop)
@@ -42,17 +43,27 @@ jobs:
 
             -   name: Publicar baseline de cobertura (repo variable)
                 env:
-                    GH_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }}
+                    ACTIONS_VAR_TOKEN: ${{ secrets.ACTIONS_VAR_TOKEN }}  # opcional (PAT)
+                    GITHUB_TOKEN: ${{ github.token }}                    # fallback
                 run: |
                     set -euo pipefail
-                    NEW=$(cat .artifacts/coverage_pct.txt)
+
+                    GH_TOKEN="${ACTIONS_VAR_TOKEN:-$GITHUB_TOKEN}"
+                    if [ -z "${GH_TOKEN:-}" ]; then
+                      echo "::error title=Token ausente::Defina ACTIONS_VAR_TOKEN (PAT com Actions: Read and write) ou garanta permissions.actions=write para usar o GITHUB_TOKEN."
+                      exit 1
+                    fi
+
+                    echo "$GH_TOKEN" | gh auth login --with-token >/dev/null 2>&1 || true
+                    gh auth status || true
+
+                    NEW="$(cat .artifacts/coverage_pct.txt)"
                     echo "Atualizando COVERAGE_BASELINE para: ${NEW}"
 
                     OWNER="${{ github.repository_owner }}"
                     REPO="${{ github.event.repository.name }}"
 
                     gh api -X PATCH "repos/${OWNER}/${REPO}/actions/variables/COVERAGE_BASELINE" \
-                      -f name='COVERAGE_BASELINE' -f value="${NEW}" \
+                      -f value="${NEW}" \
                     || gh api -X POST "repos/${OWNER}/${REPO}/actions/variables" \
                       -f name='COVERAGE_BASELINE' -f value="${NEW}"
-
