@@ -31,7 +31,7 @@ jobs:
             next_tag: ${{ steps.next.outputs.next_tag }}
             changelog_path: ${{ steps.changelog.outputs.path }}
             no_changes: ${{ steps.range.outputs.no_changes }}
-
+        
         steps:
             -   name: Checkout do código
                 uses: actions/checkout@v4
@@ -67,7 +67,7 @@ jobs:
                       echo "::notice::Nenhuma mudança desde a última tag — pulando criação de release."
                     fi
 
-            -   name: Descobrir bump
+            -   name: Descobrir bump (via PRs e rótulos)
                 id: bump
                 if: steps.range.outputs.no_changes != 'true'
                 env:
@@ -87,20 +87,20 @@ jobs:
                       since="1970-01-01T00:00:00Z"
                       in_range="$(git rev-list HEAD 2>/dev/null || true)"
                     fi
-
+                    
                     prs_json="$(gh pr list \
                       --base "$BASE_BRANCH" \
                       --state merged \
                       --search "merged:>=$since" \
                       --json number,title,labels,mergeCommit \
                       --limit 200)"
-
+                    
                     bump="none"
                     IFS=',' read -ra major_arr <<< "${MAJOR_LABELS}"
                     IFS=',' read -ra minor_arr <<< "${MINOR_LABELS}"
                     IFS=',' read -ra patch_arr <<< "${PATCH_LABELS}"
                     IFS=',' read -ra excl_arr  <<< "${EXCLUDE_LABELS}"
-
+                    
                     echo "$prs_json" | jq -r '.[] | "\(.number)|\(.mergeCommit.oid // "")|\([.labels[].name] | join(","))"' \
                     | while IFS='|' read -r num sha labels; do
                         [ -n "$sha" ] || continue
@@ -126,7 +126,7 @@ jobs:
                           done
                         fi
                       done
-
+                    
                     [ "$bump" = "none" ] && bump="${DEFAULT_BUMP}"
                     echo "bump=${bump}" >> "$GITHUB_OUTPUT"
                     echo "::notice::Bump (via PRs) = ${bump}"
@@ -220,7 +220,7 @@ jobs:
                     name: release-artifacts
                     path: .artifacts/
                     retention-days: 30
-
+    
     deploy:
         name: Deploy no Google Cloud
         runs-on: ubuntu-latest
@@ -228,7 +228,7 @@ jobs:
         if: needs.release.outputs.no_changes != 'true'
         timeout-minutes: 20
         environment: production
-
+        
         steps:
             -   name: Checkout do código (tag da release)
                 uses: actions/checkout@v4
@@ -283,21 +283,38 @@ jobs:
                         VERSION=${{ needs.release.outputs.next_tag }}
                     flags: '--allow-unauthenticated'
 
+            -   name: Forçar 100% do tráfego para a revisão publicada
+                env:
+                    SVC: ${{ env.SERVICE_NAME }}
+                    REGION: ${{ env.REGION }}
+                    REV_FROM_ACTION: ${{ steps.deploy.outputs.revision }}
+                run: |
+                    set -euo pipefail
+                    rev="${REV_FROM_ACTION}"
+                    if [ -z "$rev" ]; then
+                      rev="$(gcloud run revisions list --service "$SVC" --region "$REGION" --sort-by=~createTime --limit=1 --format='value(metadata.name)')"
+                    fi
+                    echo "Revisão alvo: ${rev}"
+                    gcloud run services update-traffic "$SVC" --region "$REGION" --to-revisions "${rev}=100"
+
             -   name: Limpar imagens antigas
                 env:
                     REPO_PATH: ${{ env.REGION }}-docker.pkg.dev/${{ env.PROJECT_ID }}/${{ env.REPO_NAME }}
                     SVC: ${{ env.SERVICE_NAME }}
                 run: |
                     set -euo pipefail
-                    # Lista: IMAGE  DIGEST  TAGS
+                    # Mantém as 5 mais recentes e preserva tags semânticas vX.Y.Z
                     gcloud artifacts docker images list "${REPO_PATH}" \
                       --format="get(IMAGE,DIGEST,TAGS)" \
                       --include-tags \
                       --sort-by=~UPDATE_TIME | \
                     awk -F'\t' -v svc="$SVC" '$1 ~ "/"svc"$"' | \
-                    awk -F'\t' '!($3 ~ /(^|,)\s*v[0-9]+\.[0-9]+\.[0-9]+(\s|,|$)/)' | \
                     tail -n +6 | \
                     while IFS=$'\t' read -r image digest tags; do
+                      # pula se tiver alguma tag semântica
+                      if printf '%s' "$tags" | grep -qE '(^|,)\s*v[0-9]+\.[0-9]+\.[0-9]+(\s|,|$)'; then
+                        continue
+                      fi
                       gcloud artifacts docker images delete "${image}@${digest}" --quiet --delete-tags || true
                     done
 

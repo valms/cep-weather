@@ -1,5 +1,5 @@
 name: "Solicitar Rollback (por Tag)"
-description: "Pedir rollback do serviço no Cloud Run usando uma tag de release "
+description: "Pedir rollback do serviço no Cloud Run usando uma tag de release"
 title: "Rollback: <motivo curto>"
 labels: [ "type:rollback", "priority:high" ]
 
@@ -8,6 +8,7 @@ body:
         attributes:
             value: |
                 Informe a **tag de release** (ex.: `v1.2.3`) que já foi publicada e que possui imagem no Artifact Registry.
+
     -   type: input
         id: tag
         attributes:
@@ -15,6 +16,7 @@ body:
             placeholder: v1.2.3
         validations:
             required: true
+
     -   type: input
         id: ambiente
         attributes:
@@ -23,11 +25,11 @@ body:
             value: production
         validations:
             required: false
+
     -   type: textarea
         id: motivo
         attributes:
             label: Motivo
-            placeholder:
-                Ex.: Erros 500 após a implantação
+            placeholder: "Ex.: Erros 500 após a implantação"
         validations:
             required: true

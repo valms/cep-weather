@@ -1,90 +1,127 @@
-name: Rollback (Tag de Release)
+name: Rollback por Tag (Automático)
 
 on:
     issues:
-        types: [ opened, edited, labeled ]
-    issue_comment:
-        types: [ created ]
+        types: [ opened, edited, reopened ]
 
 permissions:
     contents: read
     issues: write
-    pull-requests: write
+
+concurrency:
+    group: rollback-${{ github.event.issue.number || github.run_id }}
+    cancel-in-progress: true
 
 env:
     PROJECT_ID: fullcycle-p
     REGION: southamerica-east1
     SERVICE_NAME: cep-weather-api
     REPO_NAME: cep-weather-api
+    API_KEY: ${{ secrets.WEATHER_API_KEY }}
 
 jobs:
-    detectar:
-        name: Detectar intenção e extrair tag
+    detect:
+        name: Detectar tag na issue
         runs-on: ubuntu-latest
         outputs:
-            prosseguir: ${{ steps.out.outputs.prosseguir }}
-            tag: ${{ steps.out.outputs.tag }}
+            prosseguir: ${{ steps.detect.outputs.prosseguir }}
+            tag: ${{ steps.detect.outputs.tag }}
+            issue_number: ${{ steps.detect.outputs.issue_number }}
+            run_url: ${{ steps.detect.outputs.run_url }}
+        
         steps:
-            -   id: out
+            -   name: Comentar link da execução
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    REPO: ${{ github.repository }}
+                    ISSUE_NUMBER: ${{ github.event.issue.number || '' }}
+                    RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                run: |
+                    if [ -n "${ISSUE_NUMBER}" ]; then
+                      gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "▶️ Pipeline de rollback iniciada. Acompanhe: ${RUN_URL}"
+                    fi
+
+            -   name: Extrair tag da issue
+                id: detect
+                env:
+                    ISSUE_BODY: ${{ github.event.issue.body || '' }}
+                    ISSUE_NUMBER: ${{ github.event.issue.number || '' }}
+                    RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
                 shell: bash
                 run: |
                     set -euo pipefail
                     prosseguir="false"
                     tag=""
-
-                    # 1) Por label na Issue
-                    if [ "${{ github.event_name }}" = "issues" ]; then
-                      if echo '${{ toJSON(github.event.issue.labels) }}' \
-                        | jq -re '.[].name' | grep -qx "type:rollback"; then
-                        prosseguir="true"
-                      fi
-                      # tenta ler campo "Tag de Release:" do template
-                      tag_line="$(echo "${{ github.event.issue.body }}" | grep -iE '^\s*Tag de Release' -A1 | tail -n1 | tr -d '\r' || true)"
-                      if [ -n "${tag_line// }" ]; then
-                        tag="$tag_line"
-                      fi
+                    
+                    tag_line="$(printf '%s\n' "${ISSUE_BODY}" | awk '
+                      BEGIN{found=0}
+                      tolower($0) ~ /^[[:space:]]*(#+[[:space:]]*)?tag de release[[:space:]]*$/ {found=1; next}
+                      found==1 {gsub(/\r/,""); print; exit}
+                    ')"
+                    [ -n "${tag_line// }" ] && tag="${tag_line}"
+                    
+                    if [ -z "${tag}" ]; then
+                      cand="$(printf '%s\n' "${ISSUE_BODY}" | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+                      [ -n "${cand:-}" ] && tag="${cand}"
                     fi
-
-                    # 2) Por comentário /rollback vX.Y.Z
-                    if [ "${{ github.event_name }}" = "issue_comment" ]; then
-                      body='${{ github.event.comment.body }}'
-                      if echo "$body" | grep -qiE '^/rollback(\b| )'; then
-                        prosseguir="true"
-                        # extrai primeira tag que pareça vX.Y.Z
-                        tag="$(echo "$body" | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
-                      fi
+                    
+                    tag="$(printf '%s' "${tag}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+                    if [ -n "${tag}" ] && printf '%s' "${tag}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+                      prosseguir="true"
+                    else
+                      tag=""
                     fi
+                    
+                    echo "prosseguir=${prosseguir}"     >> "$GITHUB_OUTPUT"
+                    echo "tag=${tag}"                   >> "$GITHUB_OUTPUT"
+                    echo "issue_number=${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
+                    echo "run_url=${RUN_URL}"           >> "$GITHUB_OUTPUT"
 
-                    # Sanitiza tag (remove espaços)
-                    tag="$(echo "$tag" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
-
-                    echo "prosseguir=$prosseguir" >> "$GITHUB_OUTPUT"
-                    echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-                    if [ "$prosseguir" != "true" ]; then
-                      echo "Nenhum gatilho de rollback detectado."
-                    fi
-
-    rollback:
-        name: Executar rollback por tag
-        needs: detectar
-        if: needs.detectar.outputs.prosseguir == 'true'
-        runs-on: ubuntu-latest
-        environment: production   # <-- aprovação manual aqui
-
-        steps:
-            -   name: Validar tag informada
-                id: check_tag
-                shell: bash
+            -   name: Comentar início (ou erro) na issue
+                if: always() && steps.detect.outputs.issue_number != ''
                 env:
-                    TAG: ${{ needs.detectar.outputs.tag }}
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    REPO: ${{ github.repository }}
+                    ISSUE_NUMBER: ${{ steps.detect.outputs.issue_number }}
+                    TAG: ${{ steps.detect.outputs.tag }}
+                    RUN_URL: ${{ steps.detect.outputs.run_url }}
+                    PROSSEGUIR: ${{ steps.detect.outputs.prosseguir }}
                 run: |
-                    set -euo pipefail
-                    if [ -z "${TAG// }" ]; then
-                      echo "::error::Nenhuma tag detectada. Informe no corpo da Issue ou use '/rollback vX.Y.Z'."
+                    if [ "${PROSSEGUIR}" = "true" ]; then
+                      gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "⏳ Iniciando rollback para **\`${TAG}\`**. Logs: ${RUN_URL}"
+                    else
+                      gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "❗ Não foi possível identificar a *tag de release*. Informe no corpo da issue, por exemplo:\n\n### Tag de Release\nv1.2.3"
                       exit 1
                     fi
-                    echo "Usando tag: ${TAG}"
+    
+    rollback:
+        name: Aplicar rollback (Cloud Run)
+        runs-on: ubuntu-latest
+        needs: detect
+        if: needs.detect.outputs.prosseguir == 'true'
+        environment: production
+        
+        steps:
+            -   name: Checkout para resolver tag
+                uses: actions/checkout@v4
+                with:
+                    fetch-depth: 0
+                    fetch-tags: true
+
+            -   name: Resolver commit SHA da tag
+                id: rev
+                env:
+                    TAG: ${{ needs.detect.outputs.tag }}
+                shell: bash
+                run: |
+                    set -euo pipefail
+                    if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+                      echo "::error title=Tag inexistente::A tag '${TAG}' não existe no repositório."
+                      exit 1
+                    fi
+                    sha="$(git rev-list -n1 "${TAG}")"
+                    echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+                    echo "::notice::Tag ${TAG} resolve para commit ${sha}"
 
             -   id: auth
                 name: Autenticar no Google Cloud
@@ -95,71 +132,89 @@ jobs:
             -   name: Instalar SDK do Google Cloud
                 uses: google-github-actions/setup-gcloud@v2
 
-            -   name: Confirmar imagem com a tag no Artifact Registry
-                id: check_image
-                shell: bash
+            -   name: Localizar imagem candidata no Artifact Registry
+                id: img
                 env:
-                    TAG: ${{ needs.detectar.outputs.tag }}
-                    REGION: ${{ env.REGION }}
+                    SHA: ${{ steps.rev.outputs.sha }}
+                    TAG: ${{ needs.detect.outputs.tag }}
                     PROJECT_ID: ${{ env.PROJECT_ID }}
+                    REGION: ${{ env.REGION }}
                     REPO_NAME: ${{ env.REPO_NAME }}
                     SERVICE_NAME: ${{ env.SERVICE_NAME }}
+                shell: bash
                 run: |
                     set -euo pipefail
-                    IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${TAG}"
-                    echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-
-                    # Verifica se a imagem com a tag existe
-                    if ! gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}" \
-                        --include-tags \
-                        --format="value(IMAGE)" \
-                        --filter="tags:${TAG}" | grep -q "${SERVICE_NAME}"; then
-                      echo "::error::Imagem com tag '${TAG}' não encontrada no Artifact Registry."
-                      echo "Certifique-se de que o workflow de release publica a imagem também com a tag da versão."
+                    repos=("${REPO_NAME}" "${SERVICE_NAME}")
+                    tags=("${SHA}" "${TAG}")
+                    found=""
+                    for repo in "${repos[@]}"; do
+                      for t in "${tags[@]}"; do
+                        candidate="${REGION}-docker.pkg.dev/${PROJECT_ID}/${repo}/${SERVICE_NAME}:${t}"
+                        if gcloud artifacts docker images describe "${candidate}" >/dev/null 2>&1; then
+                          echo "::notice::Imagem encontrada: ${candidate}"
+                          found="${candidate}"
+                          break 2
+                        fi
+                      done
+                    done
+                    if [ -z "${found}" ]; then
+                      echo "::error title=Imagem não encontrada::Não foi possível localizar imagem por SHA (${SHA}) nem por tag (${TAG}) nos repositórios '${REPO_NAME}' ou '${SERVICE_NAME}'."
                       exit 1
                     fi
-                    echo "Imagem encontrada: ${IMAGE}"
+                    echo "image=${found}" >> "$GITHUB_OUTPUT"
 
-            -   name: Deploy para a tag (nova revisão)
+            -   name: Deploy no Cloud Run (rollback)
                 id: deploy
                 uses: google-github-actions/deploy-cloudrun@v2
                 with:
                     service: ${{ env.SERVICE_NAME }}
                     region: ${{ env.REGION }}
-                    image: ${{ steps.check_image.outputs.image }}
+                    image: ${{ steps.img.outputs.image }}
                     env_vars: |
-                        VERSION=${{ needs.detectar.outputs.tag }}
+                        API_KEY=${{ env.API_KEY }}
                     flags: '--allow-unauthenticated'
 
-            -   name: Comentar e fechar a Issue
-                if: success()
-                uses: actions/github-script@v7
-                with:
-                    github-token: ${{ secrets.GITHUB_TOKEN }}
-                    script: |
-                        const issue_number = context.payload.issue.number;
-                        const body = [
-                          "✅ **Rollback concluído com sucesso (por tag)**",
-                          "",
-                          `- Serviço: \`${process.env.SERVICE_NAME}\``,
-                          `- Região: \`${process.env.REGION}\``,
-                          `- Tag: \`${process.env.TAG}\``,
-                          `- URL: ${process.env.SVC_URL || 'n/d'}`
-                        ].join("\n");
-                        await github.rest.issues.createComment({ ...context.repo, issue_number, body });
-                        await github.rest.issues.update({ ...context.repo, issue_number, state: "closed" });
+            -   name: Forçar 100% do tráfego para a revisão do rollback
+                id: force-traffic
                 env:
-                    SERVICE_NAME: ${{ env.SERVICE_NAME }}
+                    SVC: ${{ env.SERVICE_NAME }}
                     REGION: ${{ env.REGION }}
-                    TAG: ${{ needs.detectar.outputs.tag }}
-                    SVC_URL: ${{ steps.deploy.outputs.url }}
+                    REV_FROM_ACTION: ${{ steps.deploy.outputs.revision }}
+                run: |
+                    set -euo pipefail
+                    rev="${REV_FROM_ACTION}"
+                    if [ -z "$rev" ]; then
+                      # fallback: pega a revisão mais recente
+                      rev="$(gcloud run revisions list --service "$SVC" --region "$REGION" --sort-by=~createTime --limit=1 --format='value(metadata.name)')"
+                    fi
+                    echo "revision=${rev}" >> "$GITHUB_OUTPUT"
+                    gcloud run services update-traffic "$SVC" --region "$REGION" --to-revisions "${rev}=100"
 
-            -   name: Registrar falha na Issue
-                if: failure()
-                uses: actions/github-script@v7
-                with:
-                    github-token: ${{ secrets.GITHUB_TOKEN }}
-                    script: |
-                        const issue_number = context.payload.issue.number;
-                        const body = "❌ **Rollback falhou** — verifique os logs do workflow.";
-                        await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+            -   name: Comentar sucesso e fechar a issue
+                if: needs.detect.outputs.issue_number != ''
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    REPO: ${{ github.repository }}
+                    ISSUE_NUMBER: ${{ needs.detect.outputs.issue_number }}
+                    TAG: ${{ needs.detect.outputs.tag }}
+                    RUN_URL: ${{ needs.detect.outputs.run_url }}
+                    URL: ${{ steps.deploy.outputs.url }}
+                    IMAGE: ${{ steps.img.outputs.image }}
+                    REV: ${{ steps.force-traffic.outputs.revision || steps.deploy.outputs.revision }}
+                run: |
+                    gh issue close "$ISSUE_NUMBER" --repo "$REPO" --comment "✅ Rollback concluído para **\`${TAG}\`**.
+                    - Serviço: ${URL}
+                    - Imagem: \`${IMAGE}\`
+                    - Revisão: \`${REV}\`
+                    - Logs: ${RUN_URL}"
+
+            -   name: Comentar falha
+                if: failure() && needs.detect.outputs.issue_number != ''
+                env:
+                    GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                    REPO: ${{ github.repository }}
+                    ISSUE_NUMBER: ${{ needs.detect.outputs.issue_number }}
+                    TAG: ${{ needs.detect.outputs.tag }}
+                    RUN_URL: ${{ needs.detect.outputs.run_url }}
+                run: |
+                    gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "❌ Falha ao executar rollback para **\`${TAG}\`**. Verifique os logs: ${RUN_URL}"
