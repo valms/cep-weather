@@ -53,7 +53,6 @@ jobs:
                     prosseguir="false"
                     tag=""
                     
-                    # 1) linha logo abaixo do cabeçalho "Tag de Release"
                     tag_line="$(printf '%s\n' "${ISSUE_BODY}" | awk '
                       BEGIN{found=0}
                       tolower($0) ~ /^[[:space:]]*(#+[[:space:]]*)?tag de release[[:space:]]*$/ {found=1; next}
@@ -61,13 +60,11 @@ jobs:
                     ')"
                     [ -n "${tag_line// }" ] && tag="${tag_line}"
                     
-                    # 2) fallback: primeira ocorrência no formato vX.Y.Z
                     if [ -z "${tag}" ]; then
                       cand="$(printf '%s\n' "${ISSUE_BODY}" | grep -Eo 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
                       [ -n "${cand:-}" ] && tag="${cand}"
                     fi
                     
-                    # sanitiza e valida
                     tag="$(printf '%s' "${tag}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
                     if [ -n "${tag}" ] && printf '%s' "${tag}" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
                       prosseguir="true"
@@ -147,11 +144,8 @@ jobs:
                 shell: bash
                 run: |
                     set -euo pipefail
-                    
-                    # tentativas: (repo in REPO_NAME,SERVICE_NAME) x (tag in SHA, TAG de release)
                     repos=("${REPO_NAME}" "${SERVICE_NAME}")
                     tags=("${SHA}" "${TAG}")
-                    
                     found=""
                     for repo in "${repos[@]}"; do
                       for t in "${tags[@]}"; do
@@ -163,13 +157,10 @@ jobs:
                         fi
                       done
                     done
-                    
                     if [ -z "${found}" ]; then
                       echo "::error title=Imagem não encontrada::Não foi possível localizar imagem por SHA (${SHA}) nem por tag (${TAG}) nos repositórios '${REPO_NAME}' ou '${SERVICE_NAME}'."
-                      echo "dica=garanta que o pipeline de Release/Deploy publicou a imagem com tag '${SHA}' ou '${TAG}' no AR." >> "$GITHUB_OUTPUT"
                       exit 1
                     fi
-                    
                     echo "image=${found}" >> "$GITHUB_OUTPUT"
 
             -   name: Deploy no Cloud Run (rollback)
@@ -183,6 +174,22 @@ jobs:
                         API_KEY=${{ env.API_KEY }}
                     flags: '--allow-unauthenticated'
 
+            -   name: Forçar 100% do tráfego para a revisão do rollback
+                id: force-traffic
+                env:
+                    SVC: ${{ env.SERVICE_NAME }}
+                    REGION: ${{ env.REGION }}
+                    REV_FROM_ACTION: ${{ steps.deploy.outputs.revision }}
+                run: |
+                    set -euo pipefail
+                    rev="${REV_FROM_ACTION}"
+                    if [ -z "$rev" ]; then
+                      # fallback: pega a revisão mais recente
+                      rev="$(gcloud run revisions list --service "$SVC" --region "$REGION" --sort-by=~createTime --limit=1 --format='value(metadata.name)')"
+                    fi
+                    echo "revision=${rev}" >> "$GITHUB_OUTPUT"
+                    gcloud run services update-traffic "$SVC" --region "$REGION" --to-revisions "${rev}=100"
+
             -   name: Comentar sucesso e fechar a issue
                 if: needs.detect.outputs.issue_number != ''
                 env:
@@ -193,8 +200,13 @@ jobs:
                     RUN_URL: ${{ needs.detect.outputs.run_url }}
                     URL: ${{ steps.deploy.outputs.url }}
                     IMAGE: ${{ steps.img.outputs.image }}
+                    REV: ${{ steps.force-traffic.outputs.revision || steps.deploy.outputs.revision }}
                 run: |
-                    gh issue close "$ISSUE_NUMBER" --repo "$REPO" --comment "✅ Rollback concluído para **\`${TAG}\`**.\n\n- Serviço: ${URL}\n- Imagem: \`${IMAGE}\`\n- Logs: ${RUN_URL}"
+                    gh issue close "$ISSUE_NUMBER" --repo "$REPO" --comment "✅ Rollback concluído para **\`${TAG}\`**.
+                    - Serviço: ${URL}
+                    - Imagem: \`${IMAGE}\`
+                    - Revisão: \`${REV}\`
+                    - Logs: ${RUN_URL}"
 
             -   name: Comentar falha
                 if: failure() && needs.detect.outputs.issue_number != ''
