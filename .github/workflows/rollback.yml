@@ -30,7 +30,6 @@ jobs:
             run_url: ${{ steps.detect.outputs.run_url }}
         
         steps:
-            # 🔗 comenta o link desta execução assim que o job inicia
             -   name: Comentar link da execução
                 env:
                     GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -136,10 +135,11 @@ jobs:
             -   name: Instalar SDK do Google Cloud
                 uses: google-github-actions/setup-gcloud@v2
 
-            -   name: Validar imagem no Artifact Registry (por SHA)
+            -   name: Localizar imagem candidata no Artifact Registry
                 id: img
                 env:
                     SHA: ${{ steps.rev.outputs.sha }}
+                    TAG: ${{ needs.detect.outputs.tag }}
                     PROJECT_ID: ${{ env.PROJECT_ID }}
                     REGION: ${{ env.REGION }}
                     REPO_NAME: ${{ env.REPO_NAME }}
@@ -147,16 +147,30 @@ jobs:
                 shell: bash
                 run: |
                     set -euo pipefail
-                    img="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${SHA}"
-                    echo "image=${img}" >> "$GITHUB_OUTPUT"
                     
-                    # verifica existência da imagem com tag = SHA
-                    if ! gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}" \
-                        --include-tags --format='get(IMAGE, TAGS)' | grep -q "${SERVICE_NAME}:${SHA}"; then
-                      echo "::error title=Imagem não encontrada::Imagem '${img}' não existe no Artifact Registry."
+                    # tentativas: (repo in REPO_NAME,SERVICE_NAME) x (tag in SHA, TAG de release)
+                    repos=("${REPO_NAME}" "${SERVICE_NAME}")
+                    tags=("${SHA}" "${TAG}")
+                    
+                    found=""
+                    for repo in "${repos[@]}"; do
+                      for t in "${tags[@]}"; do
+                        candidate="${REGION}-docker.pkg.dev/${PROJECT_ID}/${repo}/${SERVICE_NAME}:${t}"
+                        if gcloud artifacts docker images describe "${candidate}" >/dev/null 2>&1; then
+                          echo "::notice::Imagem encontrada: ${candidate}"
+                          found="${candidate}"
+                          break 2
+                        fi
+                      done
+                    done
+                    
+                    if [ -z "${found}" ]; then
+                      echo "::error title=Imagem não encontrada::Não foi possível localizar imagem por SHA (${SHA}) nem por tag (${TAG}) nos repositórios '${REPO_NAME}' ou '${SERVICE_NAME}'."
+                      echo "dica=garanta que o pipeline de Release/Deploy publicou a imagem com tag '${SHA}' ou '${TAG}' no AR." >> "$GITHUB_OUTPUT"
                       exit 1
                     fi
-                    echo "::notice::Imagem encontrada: ${img}"
+                    
+                    echo "image=${found}" >> "$GITHUB_OUTPUT"
 
             -   name: Deploy no Cloud Run (rollback)
                 id: deploy
@@ -178,8 +192,9 @@ jobs:
                     TAG: ${{ needs.detect.outputs.tag }}
                     RUN_URL: ${{ needs.detect.outputs.run_url }}
                     URL: ${{ steps.deploy.outputs.url }}
+                    IMAGE: ${{ steps.img.outputs.image }}
                 run: |
-                    gh issue close "$ISSUE_NUMBER" --repo "$REPO" --comment "✅ Rollback concluído para **\`${TAG}\`**.\n\n- Serviço: ${URL}\n- Logs: ${RUN_URL}"
+                    gh issue close "$ISSUE_NUMBER" --repo "$REPO" --comment "✅ Rollback concluído para **\`${TAG}\`**.\n\n- Serviço: ${URL}\n- Imagem: \`${IMAGE}\`\n- Logs: ${RUN_URL}"
 
             -   name: Comentar falha
                 if: failure() && needs.detect.outputs.issue_number != ''
