@@ -232,3 +232,50 @@ jobs:
                     fi
                     echo "Variação de cobertura vs develop: ${delta}%"
                     exit $failed
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # 📊 JOB DE NOTIFICAÇÃO - QUALIDADE DA PR
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    notify-pr-quality:
+        name: 📊 Notificar Qualidade da PR
+        # DEPENDÊNCIAS: Este job precisa que todos os jobs de qualidade terminem
+        needs: [pr, ci, coverage-gate]
+        
+        # CONDIÇÕES INTELIGENTES: 
+        # - always() = executa independente do status dos jobs anteriores
+        # - needs.pr.outputs.pr_number != '' = só executa se PR foi criado
+        # - Notifica apenas se coverage-gate OU ci falharam (problemas de qualidade)
+        if: |
+          always() && 
+          needs.pr.outputs.pr_number != '' && 
+          (needs.coverage-gate.result == 'failure' || needs.ci.result == 'failure')
+        
+        # CHAMADA DO WORKFLOW CENTRALIZADO:
+        uses: ./.github/workflows/telegram-notify.yml
+        
+        # PARÂMETROS PASSADOS PARA O WORKFLOW CENTRALIZADO:
+        with:
+          # TIPO DE EVENTO: Define qual template de mensagem usar
+          event_type: "pr_quality"
+          
+          # STATUS DINÂMICO: Prioriza falha do coverage-gate, senão usa resultado do ci
+          status: ${{ needs.coverage-gate.result == 'failure' && 'failure' || needs.ci.result }}
+          
+          # NOME DO WORKFLOW: Para identificação na mensagem
+          workflow_name: "Feature → Develop (PR Quality Check)"
+          
+          # DETALHES ESPECÍFICOS: Informações contextuais sobre a PR e qualidade
+          details: |
+            🔗 **PR:** #${{ needs.pr.outputs.pr_number }}
+            🌿 **Branch:** ${{ github.ref_name }}
+            📊 **Cobertura:** ${{ needs.ci.outputs.head_pct || 'N/A' }} (vs ${{ needs.ci.outputs.base_pct || 'N/A' }})
+            🧪 **Testes:** ${{ needs.ci.result == 'success' && 'Passaram' || 'Falharam' }}
+            📋 **Gate:** ${{ needs.coverage-gate.result == 'success' && 'Aprovado' || 'Rejeitado' }}
+          
+          # URL DA PR: Para acesso direto aos detalhes
+          service_url: "https://github.com/${{ github.repository }}/pull/${{ needs.pr.outputs.pr_number }}"
+        
+        # SECRETS: Dados sensíveis passados para o workflow centralizado
+        secrets:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}

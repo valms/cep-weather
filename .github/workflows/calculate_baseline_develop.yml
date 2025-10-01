@@ -16,6 +16,8 @@ jobs:
     baseline:
         runs-on: ubuntu-latest
         timeout-minutes: 15
+        outputs:
+            pct: ${{ steps.cov.outputs.pct }}
 
         steps:
             -   name: Checkout do código
@@ -119,3 +121,42 @@ jobs:
                         coverage.html
                         test-report.json
                     retention-days: 14
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # 📊 JOB DE NOTIFICAÇÃO - COBERTURA DE CÓDIGO
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    notify-coverage:
+        name: 📊 Notificar Cobertura
+        # DEPENDÊNCIAS: Este job precisa que baseline termine
+        needs: baseline
+        
+        # CONDIÇÕES: 
+        # - always() = executa independente do status do job anterior
+        # - Notifica sempre para monitorar tanto sucessos quanto falhas
+        if: always()
+        
+        # CHAMADA DO WORKFLOW CENTRALIZADO:
+        uses: ./.github/workflows/telegram-notify.yml
+        
+        # PARÂMETROS PASSADOS PARA O WORKFLOW CENTRALIZADO:
+        with:
+          # TIPO DE EVENTO: Define qual template de mensagem usar
+          event_type: "coverage"
+          
+          # STATUS DINÂMICO: Baseado no resultado do job baseline
+          status: ${{ needs.baseline.result }}
+          
+          # NOME DO WORKFLOW: Para identificação na mensagem
+          workflow_name: "Coverage Baseline (Develop)"
+          
+          # DETALHES ESPECÍFICOS: Informações contextuais sobre cobertura
+          details: |
+            📊 **Cobertura:** ${{ needs.baseline.outputs.pct || 'N/A' }}
+            🌿 **Branch:** develop
+            📈 **Status:** ${{ needs.baseline.result == 'success' && 'Baseline calculada' || 'Falha no cálculo' }}
+            🧪 **Testes:** ${{ needs.baseline.result == 'success' && 'Passaram' || 'Falharam' }}
+        
+        # SECRETS: Dados sensíveis passados para o workflow centralizado
+        secrets:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}

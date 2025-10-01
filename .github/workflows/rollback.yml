@@ -218,3 +218,48 @@ jobs:
                     RUN_URL: ${{ needs.detect.outputs.run_url }}
                 run: |
                     gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "❌ Falha ao executar rollback para **\`${TAG}\`**. Verifique os logs: ${RUN_URL}"
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # 📱 JOB DE NOTIFICAÇÃO - ROLLBACK CRÍTICO
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    notify-rollback:
+        name: 📱 Notificar Rollback
+        # DEPENDÊNCIAS: Aguarda detect e rollback terminarem
+        needs: [detect, rollback]
+        
+        # CONDIÇÕES ESPECÍFICAS PARA ROLLBACK:
+        # - always() = executa independente do status (sucesso ou falha)
+        # - needs.detect.outputs.tag != '' = só executa se uma tag foi detectada
+        # IMPORTANTE: Rollback é operação crítica, sempre deve notificar
+        if: always() && needs.detect.outputs.tag != ''
+        
+        # CHAMADA DO WORKFLOW CENTRALIZADO
+        uses: ./.github/workflows/telegram-notify.yml
+        
+        with:
+          # TIPO: rollback tem prioridade CRÍTICA no sistema
+          event_type: "rollback"
+          
+          # STATUS: Baseado no resultado do job rollback
+          status: ${{ needs.rollback.result }}
+          
+          # IDENTIFICAÇÃO
+          workflow_name: "Rollback Automático"
+          
+          # DETALHES CRÍTICOS DO ROLLBACK:
+          details: |
+            🏷️ **Tag de Rollback:** ${{ needs.detect.outputs.tag }}
+            🎫 **Issue Número:** #${{ needs.detect.outputs.issue_number }}
+            🔍 **Motivo:** Rollback solicitado via issue
+            📊 **Status Detect:** ${{ needs.detect.result }}
+            📊 **Status Rollback:** ${{ needs.rollback.result }}
+            
+            ⚠️ **ATENÇÃO:** Esta é uma operação crítica de rollback!
+          
+          # URL DO SERVIÇO: Para rollback bem-sucedido
+          service_url: ${{ needs.rollback.result == 'success' && 'https://cep-weather-api-southamerica-east1.a.run.app' || '' }}
+        
+        # SECRETS NECESSÁRIOS
+        secrets:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}
