@@ -320,3 +320,51 @@ jobs:
 
             -   name: Exibir URL do serviço
                 run: echo ${{ steps.deploy.outputs.url }}
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # 📱 JOB DE NOTIFICAÇÃO - INTEGRAÇÃO COM SISTEMA CENTRALIZADO
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    notify-release:
+        name: 📱 Notificar Release & Deploy
+        # DEPENDÊNCIAS: Este job precisa que release e deploy terminem
+        needs: [release, deploy]
+        
+        # CONDIÇÕES: 
+        # - always() = executa independente do status dos jobs anteriores
+        # - needs.release.outputs.no_changes != 'true' = só executa se houve mudanças
+        if: always() && needs.release.outputs.no_changes != 'true'
+        
+        # CHAMADA DO WORKFLOW CENTRALIZADO:
+        # uses: ./.github/workflows/nome-do-arquivo.yml = chama workflow do mesmo repo
+        # uses: owner/repo/.github/workflows/file.yml@ref = chama de outro repo
+        uses: ./.github/workflows/telegram-notify.yml
+        
+        # PARÂMETROS PASSADOS PARA O WORKFLOW CENTRALIZADO:
+        with:
+          # TIPO DE EVENTO: Define qual template de mensagem usar
+          event_type: "release"
+          
+          # STATUS DINÂMICO: Baseado no resultado do job deploy
+          # needs.deploy.result pode ser: success, failure, cancelled, skipped
+          status: ${{ needs.deploy.result }}
+          
+          # NOME DO WORKFLOW: Para identificação na mensagem
+          workflow_name: "Release & Deploy"
+          
+          # DETALHES ESPECÍFICOS: Informações contextuais
+          # Inclui: tag criada, status do release, URL do serviço
+          details: |
+            🏷️ **Tag:** ${{ needs.release.outputs.next_tag }}
+            📦 **Release:** ${{ needs.release.result == 'success' && 'Criado' || 'Falhou' }}
+            🚀 **Deploy:** ${{ needs.deploy.result == 'success' && 'Sucesso' || 'Falha' }}
+          
+          # URL DO SERVIÇO: Só inclui se deploy foi bem-sucedido
+          # Operador ternário do GitHub Actions: condition && value_if_true || value_if_false
+          # Para este exemplo, usando URL genérica. Em produção, capture do output do deploy
+          service_url: ${{ needs.deploy.result == 'success' && 'https://cep-weather-api-southamerica-east1.a.run.app' || '' }}
+        
+        # SECRETS: Dados sensíveis passados para o workflow centralizado
+        # Secrets não são herdados automaticamente - devem ser explicitamente passados
+        secrets:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}
