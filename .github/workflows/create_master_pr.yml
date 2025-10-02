@@ -154,3 +154,46 @@ jobs:
                     name: changelog
                     path: .artifacts/changelog-pt.md
                     retention-days: 30
+
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    # 🚀 JOB DE NOTIFICAÇÃO - RELEASE CANDIDATE
+    # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    notify-release-candidate:
+        name: 🚀 Notificar Release Candidate
+        # DEPENDÊNCIAS: Este job precisa que a criação da PR termine
+        needs: open_or_update_pr
+        
+        # CONDIÇÕES: 
+        # - always() = executa independente do status do job anterior
+        # - Release Candidate é SEMPRE importante notificar (sucesso ou falha)
+        if: always()
+        
+        # CHAMADA DO WORKFLOW CENTRALIZADO:
+        uses: ./.github/workflows/telegram-notify.yml
+        
+        # PARÂMETROS PASSADOS PARA O WORKFLOW CENTRALIZADO:
+        with:
+          # TIPO DE EVENTO: Define qual template de mensagem usar
+          event_type: "release_candidate"
+          
+          # STATUS DINÂMICO: Baseado no resultado do job open_or_update_pr
+          status: ${{ needs.open_or_update_pr.result }}
+          
+          # NOME DO WORKFLOW: Para identificação na mensagem
+          workflow_name: "develop → prod (Release Candidate)"
+          
+          # DETALHES ESPECÍFICOS: Informações críticas para a equipe
+          details: |
+            🔗 **PR:** #${{ needs.open_or_update_pr.outputs.pr_number || 'N/A' }}
+            🌿 **Branch:** develop → master
+            🏷️ **Rollback Tag:** ${{ needs.open_or_update_pr.outputs.rollback_tag || 'N/A' }}
+            📋 **Status:** ${{ needs.open_or_update_pr.result == 'success' && 'PR Criada/Atualizada' || 'Erro na Criação' }}
+            🧪 **Próximos Passos:** Code Review → QA → Deploy
+          
+          # URL DA PR: Para acesso direto aos detalhes (condicional)
+          service_url: ${{ needs.open_or_update_pr.outputs.pr_number && format('https://github.com/{0}/pull/{1}', github.repository, needs.open_or_update_pr.outputs.pr_number) || '' }}
+        
+        # SECRETS: Dados sensíveis passados para o workflow centralizado
+        secrets:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}

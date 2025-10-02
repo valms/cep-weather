@@ -1,0 +1,295 @@
+name: 📱 Telegram Notification Service
+
+# CONCEITO: workflow_call permite que outros workflows "chamem" este workflow
+# É como uma função reutilizável em programação - define uma vez, usa várias vezes
+on:
+  workflow_call:
+    # INPUTS: Parâmetros que outros workflows podem passar para este
+    # São como argumentos de uma função
+    inputs:
+      event_type:
+        description: 'Tipo de evento (release|rollback|pr|coverage|test)'
+        required: true        # Obrigatório - workflow falha se não for fornecido
+        type: string         # Tipo de dados esperado
+        
+      status:
+        description: 'Status do job (success|failure|cancelled|skipped)'
+        required: true
+        type: string
+        
+      workflow_name:
+        description: 'Nome do workflow que está chamando'
+        required: true
+        type: string
+        
+      details:
+        description: 'Detalhes específicos do evento (opcional)'
+        required: false      # Opcional - tem valor padrão
+        type: string
+        default: ''          # Valor padrão se não for fornecido
+        
+      service_url:
+        description: 'URL do serviço deployado (opcional)'
+        required: false
+        type: string
+        default: ''
+        
+      pr_number:
+        description: 'Número do PR se aplicável (opcional)'
+        required: false
+        type: string
+        default: ''
+        
+    # SECRETS: Dados sensíveis que não podem ser expostos em logs
+    # Devem ser configurados no GitHub Settings > Secrets
+    secrets:
+      TELEGRAM_TOKEN:
+        description: 'Token do bot do Telegram'
+        required: true       # Obrigatório - sem ele não funciona
+        
+      TELEGRAM_TO:
+        description: 'Chat ID ou Group ID do Telegram'
+        required: true
+
+# JOBS: Tarefas que este workflow executará
+jobs:
+  notify:
+    runs-on: ubuntu-latest  # Sistema operacional do runner
+    name: 📨 Enviar Notificação
+    
+    steps:
+      # STEP 1: Gerar mensagem personalizada baseada nos inputs
+      - name: 🎨 Gerar mensagem personalizada
+        id: message         # ID único para referenciar outputs deste step
+        run: |
+          # LÓGICA: Switch case baseado no tipo de evento
+          # Cada tipo tem ícone, título e cor específicos
+          case "${{ inputs.event_type }}" in
+            "release")
+              icon="🚀"
+              title="RELEASE & DEPLOY"
+              color_emoji="🟢"  # Verde para produção
+              priority="HIGH"
+              ;;
+            "rollback")
+              icon="⏪"
+              title="ROLLBACK"
+              color_emoji="🟠"  # Laranja para atenção
+              priority="CRITICAL"
+              ;;
+            "pr")
+              icon="🔄"
+              title="PULL REQUEST"
+              color_emoji="🔵"  # Azul para desenvolvimento
+              priority="MEDIUM"
+              ;;
+            "coverage")
+              icon="📊"
+              title="COVERAGE UPDATE"
+              color_emoji="🟡"  # Amarelo para métricas
+              priority="LOW"
+              ;;
+            "test")
+              icon="🧪"
+              title="TEST"
+              color_emoji="🟣"  # Roxo para testes
+              priority="MEDIUM"
+              ;;
+            *)
+              icon="ℹ️"
+              title="WORKFLOW"
+              color_emoji="⚪"  # Branco para genérico
+              priority="LOW"
+              ;;
+          esac
+          
+          # LÓGICA: Definir ícone e texto baseado no status
+          case "${{ inputs.status }}" in
+            "success")
+              status_icon="✅"
+              status_text="SUCESSO"
+              status_color="🟢"
+              ;;
+            "failure")
+              status_icon="❌"
+              status_text="FALHA"
+              status_color="🔴"
+              ;;
+            "cancelled")
+              status_icon="⏹️"
+              status_text="CANCELADO"
+              status_color="🟠"
+              ;;
+            "skipped")
+              status_icon="⏭️"
+              status_text="PULADO"
+              status_color="🟡"
+              ;;
+            *)
+              status_icon="🔄"
+              status_text="EM PROGRESSO"
+              status_color="🔵"
+              ;;
+          esac
+          
+          # CONSTRUÇÃO DA MENSAGEM BASE
+          # Usando template com informações do GitHub Context
+          message="${color_emoji} ${icon} **${title}** ${status_icon}
+          
+          📊 **Prioridade:** ${priority}
+          📋 **Status:** ${status_text} ${status_color}
+          👤 **Autor:** ${{ github.actor }}
+          📁 **Repositório:** ${{ github.repository }}
+          🌿 **Branch:** ${{ github.ref_name }}
+          📝 **Workflow:** ${{ inputs.workflow_name }}
+          🔢 **Run ID:** ${{ github.run_id }}
+          ⏰ **Horário:** $(date -u +'%d/%m/%Y às %H:%M:%S UTC')
+          🔗 **Ver Logs:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          
+          # SEÇÃO CONDICIONAL: Adicionar detalhes específicos se fornecidos
+          if [ -n "${{ inputs.details }}" ]; then
+            message="${message}
+          📄 **Detalhes:** ${{ inputs.details }}"
+          fi
+          
+          # SEÇÃO CONDICIONAL: Adicionar URL do serviço se fornecido
+          if [ -n "${{ inputs.service_url }}" ]; then
+            message="${message}
+          🌐 **Serviço Ativo:** ${{ inputs.service_url }}"
+          fi
+          
+          # SEÇÃO CONDICIONAL: Adicionar link do PR se fornecido
+          if [ -n "${{ inputs.pr_number }}" ]; then
+            message="${message}
+          🔗 **Pull Request:** ${{ github.server_url }}/${{ github.repository }}/pull/${{ inputs.pr_number }}"
+          fi
+          
+          # MENSAGENS CONTEXTUAIS baseadas no tipo de evento e status
+          case "${{ inputs.event_type }}" in
+            "release")
+              if [ "${{ inputs.status }}" = "success" ]; then
+                message="${message}
+          
+          🎉 **DEPLOY REALIZADO COM SUCESSO!**
+          🚀 A nova versão está disponível em produção!"
+              else
+                message="${message}
+          
+          🚨 **FALHA NO DEPLOY!**
+          ⚠️ Verifique os logs imediatamente!"
+              fi
+              ;;
+            "rollback")
+              if [ "${{ inputs.status }}" = "success" ]; then
+                message="${message}
+          
+          ✅ **ROLLBACK EXECUTADO COM SUCESSO!**
+          🔄 Sistema restaurado para versão anterior."
+              else
+                message="${message}
+          
+          🚨 **FALHA NO ROLLBACK - CRÍTICO!**
+          🔥 Ação manual necessária imediatamente!"
+              fi
+              ;;
+            "pr")
+              message="${message}
+          
+          📝 **Pull Request criado e pronto para review!**
+          👀 Aguardando aprovação para merge."
+              ;;
+            "coverage")
+              if [ "${{ inputs.status }}" = "success" ]; then
+                message="${message}
+          
+          📈 **Cobertura de testes atualizada!**
+          ✅ Qualidade do código mantida."
+              fi
+              ;;
+            "test")
+              if [ "${{ inputs.status }}" = "success" ]; then
+                message="${message}
+          
+          ✅ **Todos os testes passaram!**
+          🎯 Código pronto para próxima fase."
+              else
+                message="${message}
+          
+          ❌ **Testes falharam!**
+          🔍 Correções necessárias antes de continuar."
+              fi
+              ;;
+          esac
+          
+          # SEPARADOR VISUAL
+          message="${message}
+          
+          ────────────────────────"
+          
+          # PREPARAR OUTPUT MULTILINE
+          # GitHub Actions requer formato especial para outputs multilinha
+          {
+            echo "message<<EOF"
+            echo "${message}"
+            echo "EOF"
+          } >> $GITHUB_OUTPUT
+          
+          # ADICIONAR METADATA COMO OUTPUTS SEPARADOS
+          echo "priority=${priority}" >> $GITHUB_OUTPUT
+          echo "event_icon=${icon}" >> $GITHUB_OUTPUT
+          echo "status_icon=${status_icon}" >> $GITHUB_OUTPUT
+
+      # STEP 2: Enviar mensagem para o Telegram
+      - name: 📱 Enviar para Telegram
+        uses: appleboy/telegram-action@master  # Action de terceiros para Telegram
+        with:
+          to: ${{ secrets.TELEGRAM_TO }}        # Chat ID do destinatário
+          token: ${{ secrets.TELEGRAM_TOKEN }}  # Token do bot
+          message: ${{ steps.message.outputs.message }}  # Mensagem gerada no step anterior
+          format: markdown                      # Formato da mensagem (suporta **bold**, *italic*, etc)
+          # Outras opções disponíveis:
+          # disable_web_page_preview: true     # Desabilita preview de links
+          # disable_notification: false        # Controla se faz barulho no celular
+
+      # STEP 3: Log de confirmação (para debug e monitoramento)
+      - name: 📊 Log de confirmação
+        run: |
+          echo "════════════════════════════════"
+          echo "✅ NOTIFICAÇÃO ENVIADA COM SUCESSO!"
+          echo "════════════════════════════════"
+          echo "📱 Canal/Chat: ${{ secrets.TELEGRAM_TO }}"
+          echo "🎯 Tipo de Evento: ${{ inputs.event_type }}"
+          echo "📊 Status: ${{ inputs.status }}"
+          echo "🔢 Prioridade: ${{ steps.message.outputs.priority }}"
+          echo "⏰ Timestamp: $(date -u +'%Y-%m-%d %H:%M:%S UTC')"
+          echo "🌐 Repository: ${{ github.repository }}"
+          echo "🌿 Branch: ${{ github.ref_name }}"
+          echo "👤 Triggered by: ${{ github.actor }}"
+          echo "════════════════════════════════"
+          
+          # MÉTRICAS PARA MONITORAMENTO (podem ser enviadas para sistemas de log)
+          echo "::notice title=Telegram Notification::Sent successfully to ${{ secrets.TELEGRAM_TO }}"
+          
+      # STEP 4: Tratamento de erro (executado apenas se steps anteriores falharem)
+      - name: 🚨 Tratamento de erro
+        if: failure()  # Só executa se algum step anterior falhou
+        run: |
+          echo "════════════════════════════════"
+          echo "❌ ERRO NO ENVIO DA NOTIFICAÇÃO!"
+          echo "════════════════════════════════"
+          echo "🔍 Possíveis causas:"
+          echo "   • Token do bot inválido ou expirado"
+          echo "   • Chat ID incorreto ou bot removido do grupo"
+          echo "   • Bot sem permissões adequadas"
+          echo "   • Problemas de conectividade"
+          echo "   • Mensagem muito longa (limite: 4096 caracteres)"
+          echo ""
+          echo "🛠️ Troubleshooting:"
+          echo "   1. Verifique TELEGRAM_TOKEN nos secrets"
+          echo "   2. Verifique TELEGRAM_TO nos secrets"
+          echo "   3. Teste bot com @BotFather"
+          echo "   4. Confirme permissões do bot no grupo"
+          echo "════════════════════════════════"
+          
+          # MARCAR COMO WARNING ao invés de ERROR para não quebrar o workflow principal
+          echo "::warning title=Telegram Notification Failed::Check bot configuration and secrets"

@@ -1,3 +1,5 @@
 .idea
 *.patch
 *.diff
+*.env
+*.secrets
