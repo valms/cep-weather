@@ -16,7 +16,7 @@ func main() {
 		fmt.Printf(" error")
 	}
 
-	http.HandleFunc("/temperatura", api.HandleRequest)
+	http.HandleFunc("/heat", api.HandleRequest)
 
 	port := os.Getenv("PORT")
 
