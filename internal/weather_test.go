@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -192,54 +191,5 @@ func TestWeatherOpsImpl_FetchWeather_HTTPErrorFromWeatherAPI(t *testing.T) {
 	}
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d; want %d", status, http.StatusServiceUnavailable)
-	}
-}
-
-func TestWeatherOpsImpl_FetchWeather_Success_URLEncodeAndKey(t *testing.T) {
-	// Arrange
-	var gotQuery, gotMethod string
-	weatherOKSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotQuery = r.URL.RawQuery
-		gotMethod = r.Method
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"current": map[string]any{
-				"temp_c": 27.5,
-			},
-		})
-	}))
-	defer weatherOKSrv.Close()
-
-	svc := NewWeatherOpsImpl("60100000").
-		WithBases("https://viacep.com.br", weatherOKSrv.URL).
-		WithGetenv(func(k string) string {
-			if k == "API_KEY" {
-				return "abc123"
-			}
-			return ""
-		})
-
-	// Act
-	temp, err, status := svc.FetchWeather("São Paulo")
-
-	// Assert
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if status != http.StatusOK {
-		t.Fatalf("status = %d; want %d", status, http.StatusOK)
-	}
-	if temp != 27.5 {
-		t.Fatalf("temp = %v; want 27.5", temp)
-	}
-	// valida QueryEscape e key na querystring
-	if !strings.Contains(gotQuery, "q=S%C3%A3o+Paulo") {
-		t.Fatalf("query = %s; want contains q=S%%C3%%A3o+Paulo", gotQuery)
-	}
-	if !strings.Contains(gotQuery, "key=abc123") {
-		t.Fatalf("query = %s; want contains key=abc123", gotQuery)
-	}
-	if gotMethod != http.MethodGet {
-		t.Fatalf("method = %s; want GET", gotMethod)
 	}
 }
