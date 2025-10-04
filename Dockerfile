@@ -18,7 +18,6 @@ FROM alpine:latest
 
 # Set working directory to /root
 WORKDIR /root/
-
 # Copy the built binary from builder stage
 COPY --from=builder /app/main .
 
